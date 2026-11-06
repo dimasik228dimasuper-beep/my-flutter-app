@@ -29,7 +29,6 @@ dependencies:
 
   file_selector: ^1.0.3
   photo_manager: ^3.6.4
-  # flutter_webrtc: ^0.12.1
 
   onesignal_flutter: ^5.2.9
   liquid_glass_easy: ^4.3.4
@@ -42,7 +41,6 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^5.0.0
   flutter_launcher_icons: ^0.14.3
-  flutter_ios_capabilities_setup: ^0.2.2
 
 dependency_overrides:
   camera_android_camerax: 0.7.4+6
