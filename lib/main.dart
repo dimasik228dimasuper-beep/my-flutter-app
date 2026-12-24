@@ -3,13 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui';
-import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
-import 'package:telegram_nav_bar/telegram_nav_bar.dart' as tg_nav;
-import 'package:frost_nav_bar/frost_nav_bar.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -36,27 +33,27 @@ import 'package:photo_manager/photo_manager.dart';
 // ═══════════════════════════════════════════════════════════════
 
 class SLineColors {
-  // dark — более глубокий, «премиум»
-  static const dBg = Color(0xFF0B0F14);
-  static const dPanel = Color(0xFF12181F);
-  static const dHover = Color(0xFF1A222D);
+  // dark — Telegram dark
+  static const dBg = Color(0xFF0E1621);
+  static const dPanel = Color(0xFF17212B);
+  static const dHover = Color(0xFF202B36);
   static const dText = Color(0xFFF5F7FA);
-  static const dMuted = Color(0xFF8A96A8);
-  static const dInput = Color(0xFF171E28);
-  static const dBubble = Color(0xFF1C2430);
-  // light
-  static const lBg = Color(0xFFF2F4F8);
+  static const dMuted = Color(0xFF8B9AA8);
+  static const dInput = Color(0xFF242F3D);
+  static const dBubble = Color(0xFF182533);
+  // light — Telegram
+  static const lBg = Color(0xFFF2F2F7);
   static const lPanel = Color(0xFFFFFFFF);
-  static const lHover = Color(0xFFEBEEF3);
-  static const lText = Color(0xFF111827);
-  static const lMuted = Color(0xFF6B7280);
-  static const lInput = Color(0xFFF3F5F8);
-  static const lBubble = Color(0xFFE9EDF4);
+  static const lHover = Color(0xFFE5E5EA);
+  static const lText = Color(0xFF000000);
+  static const lMuted = Color(0xFF8E8E93);
+  static const lInput = Color(0xFFEFEFF4);
+  static const lBubble = Color(0xFFFFFFFF);
 
-  static const accentA = Color(0xFF4F8CFF);
-  static const accentB = Color(0xFF7B6CFF);
-  static const mint = Color(0xFF2DD4BF);
-  static const danger = Color(0xFFFF5C7A);
+  static const accentA = Color(0xFF3390EC);
+  static const accentB = Color(0xFF2AABEE);
+  static const mint = Color(0xFF34C759);
+  static const danger = Color(0xFFFF3B30);
 }
 
 /// Стекло на всех платформах (Telegram-like)
@@ -526,8 +523,276 @@ class SLineGlass extends StatelessWidget {
 /// - капсула едет за пальцем (drag)
 /// - при ведении капсула уже и выше
 /// - spring + haptic
-/// Нижняя панель: liquid_glass_widgets GlassTabBar (сторонний пакет)
-/// + Positioned(bottom:0) снаружи — чтобы не уезжала вверх
+/// Единый порог планшетного двухпанельного режима (список чатов + чат).
+/// Используется и в _MainShellState (нижняя панель), и в _ChatsPageState.
+bool slineIsTabletSplit(Size s) => s.shortestSide >= 600 && s.width >= 800;
+
+/// Ширина левой колонки списка чатов на планшете.
+double slineTabletListWidth(Size s) =>
+    (s.width * 0.36).clamp(320.0, 420.0).toDouble();
+
+/// Информация о группе/канале из RTDB (поддерживает мобильные и веб-форматы
+/// ключей: c_<id>, g_<id>, веб g_<ms>_<uid6> в groups/channels/tables/*).
+class SlEntityInfo {
+  /// Ключ в user_chat_index и chat_msgs.
+  final String chatKey;
+  /// Ключ узла в groups/channels (может отличаться от chatKey).
+  final String id;
+  final String root;
+  final bool isChannel;
+  final String name;
+  final String? avatarUrl;
+  final String description;
+  final String slug;
+  final bool isPublic;
+  /// Владелец: owner_id, иначе admin_id.
+  final String ownerId;
+  /// Админ: admin_id, иначе owner_id.
+  final String adminId;
+  final Map<String, dynamic> raw;
+
+  const SlEntityInfo({
+    required this.chatKey,
+    required this.id,
+    required this.root,
+    required this.isChannel,
+    required this.name,
+    this.avatarUrl,
+    this.description = '',
+    this.slug = '',
+    this.isPublic = true,
+    this.ownerId = '',
+    this.adminId = '',
+    this.raw = const {},
+  });
+
+  String get kind => isChannel ? 'channel' : 'group';
+  String get fallbackName => isChannel ? 'Канал' : 'Группа';
+
+  factory SlEntityInfo.fromData({
+    required String id,
+    required Map<String, dynamic> data,
+    required bool isChannel,
+    String? root,
+    String? chatKey,
+  }) {
+    String str(dynamic v) => v == null ? '' : v.toString().trim();
+    String firstOf(List<String> keys) {
+      for (final k in keys) {
+        final v = str(data[k]);
+        if (v.isNotEmpty && v != 'null') return v;
+      }
+      return '';
+    }
+
+    final rawName = firstOf(['name', 'title', 'displayName', 'display_name']);
+    var rawAvatar = firstOf([
+      'avatar_url',
+      'avatarUrl',
+      'photo_url',
+      'photoUrl',
+      'photo',
+      'avatar',
+    ]);
+    if (rawAvatar.startsWith('//')) rawAvatar = 'https:$rawAvatar';
+    final slug = firstOf(['slug', 'username']);
+    final owner = firstOf(['owner_id', 'ownerId']);
+    final admin = firstOf(['admin_id', 'adminId']);
+    final desc = firstOf(['description', 'desc', 'bio']);
+    final pub = data['public'] != false &&
+        data['is_public'] != false &&
+        data['isPublic'] != false;
+    return SlEntityInfo(
+      chatKey: chatKey ?? slEntityIndexKeyFor(id, data, isChannel),
+      id: id,
+      root: root ?? (isChannel ? 'channels' : 'groups'),
+      isChannel: isChannel,
+      name: rawName.isNotEmpty ? rawName : (isChannel ? 'Канал' : 'Группа'),
+      avatarUrl: rawAvatar.isEmpty ? null : rawAvatar,
+      description: desc,
+      slug: slug,
+      isPublic: pub,
+      // Эффективный владелец: admin_id (меняется при передаче прав),
+      // иначе owner_id. Для старых записей без admin_id — owner_id.
+      ownerId: admin.isNotEmpty ? admin : owner,
+      adminId: admin.isNotEmpty ? admin : owner,
+      raw: data,
+    );
+  }
+
+  Profile toProfile([String? keyOverride]) => Profile(
+        id: keyOverride ?? chatKey,
+        firstName: name,
+        username: slug.isNotEmpty ? slug : (isChannel ? 'channel' : 'group'),
+        avatarUrl: avatarUrl,
+        color: '#6D5DF6',
+        bio: ownerId,
+      );
+
+  ChatPreview toChatPreview({String lastMessage = '', int lastAt = 0}) =>
+      ChatPreview(
+        chatKey: chatKey,
+        peerId: id,
+        peer: toProfile(),
+        lastMessage: lastMessage.isNotEmpty ? lastMessage : fallbackName,
+        lastAt: lastAt,
+        isSaved: false,
+        kind: kind,
+      );
+}
+
+/// Ключ индекса/чата для узла группы/канала (как entityKeyFor на вебе).
+String slEntityIndexKeyFor(String id, Map<String, dynamic> d, bool isChannel) {
+  final type = (d['type'] ?? d['kind'] ?? '').toString().toLowerCase();
+  if (isChannel) {
+    final mobileStyle = d['slug'] != null ||
+        d['admin_id'] != null ||
+        d['is_public'] != null ||
+        d['public'] != null;
+    return (mobileStyle && !id.startsWith('c_')) ? 'c_$id' : id;
+  }
+  if (type.contains('channel')) return '';
+  return id.startsWith('g_') ? id : 'g_$id';
+}
+
+final Map<String, SlEntityInfo?> _slEntityCache = {};
+final Map<String, int> _slEntityCacheTs = {};
+const int _slEntityCacheMs = 40000;
+
+void slInvalidateEntityCache() {
+  _slEntityCache.clear();
+  _slEntityCacheTs.clear();
+}
+
+List<String> slEntityCandidates(String chatKey, [String? hint]) {
+  final out = <String>[];
+  void add(String v) {
+    final s = v.trim();
+    if (s.isEmpty) return;
+    if (!out.contains(s)) out.add(s);
+    if (s.startsWith('c_') || s.startsWith('g_')) {
+      final st = s.substring(2);
+      if (st.isNotEmpty && !out.contains(st)) out.add(st);
+    }
+  }
+
+  add(chatKey);
+  if (hint != null && hint.isNotEmpty) add(hint);
+  return out;
+}
+
+/// Ищет группу/канал по ключу чата (c_<id>, g_<id>, веб g_<ms>_<uid6>) во
+/// всех корнях: channels, groups, tables/channels, tables/groups.
+/// Тип (канал/группа) определяется по корню и полю type.
+Future<SlEntityInfo?> slResolveEntity(String chatKey,
+    {String? entityIdHint, bool force = false}) async {
+  final cacheKey = '$chatKey|${entityIdHint ?? ''}';
+  final ts = _slEntityCacheTs[cacheKey];
+  if (!force &&
+      ts != null &&
+      DateTime.now().millisecondsSinceEpoch - ts < _slEntityCacheMs) {
+    return _slEntityCache[cacheKey];
+  }
+  final candidates = slEntityCandidates(chatKey, entityIdHint);
+  const roots = <(String, bool)>[
+    ('channels', true),
+    ('groups', false),
+    ('tables/channels', true),
+    ('tables/groups', false),
+  ];
+  SlEntityInfo? found;
+  for (final cand in candidates) {
+    if (found != null) break;
+    for (final r in roots) {
+      try {
+        final snap = await FirebaseDatabase.instance
+            .ref('${r.$1}/$cand')
+            .get()
+            .timeout(const Duration(seconds: 6));
+        if (!snap.exists || snap.value is! Map) continue;
+        final data = Map<String, dynamic>.from(snap.value as Map);
+        final type =
+            (data['type'] ?? data['kind'] ?? '').toString().toLowerCase();
+        var isChannel = r.$2;
+        if (!r.$2 && type.contains('channel')) isChannel = true;
+        found = SlEntityInfo.fromData(
+          id: cand,
+          data: data,
+          isChannel: isChannel,
+          root: r.$1,
+          chatKey: chatKey,
+        );
+        break;
+      } catch (_) {}
+    }
+  }
+  _slEntityCache[cacheKey] = found;
+  _slEntityCacheTs[cacheKey] = DateTime.now().millisecondsSinceEpoch;
+  return found;
+}
+
+/// Удаляет узлы сущности во всех возможных корнях (channels/tables/channels
+/// и зеркало groups с type=channel; для групп — groups/tables/groups).
+Future<void> slDeleteEntityNodes(String id, bool isChannel) async {
+  final paths = isChannel
+      ? [
+          'channels/$id',
+          'tables/channels/$id',
+          'groups/$id',
+          'tables/groups/$id',
+        ]
+      : ['groups/$id', 'tables/groups/$id'];
+  for (final p in paths) {
+    try {
+      if (isChannel &&
+          (p.startsWith('groups') || p.startsWith('tables/groups'))) {
+        final snap = await FirebaseDatabase.instance.ref(p).get();
+        if (!snap.exists || snap.value is! Map) continue;
+        final type =
+            ((snap.value as Map)['type'] ?? '').toString().toLowerCase();
+        if (!type.contains('channel')) continue;
+      }
+      await FirebaseDatabase.instance.ref(p).remove();
+    } catch (_) {}
+  }
+}
+
+/// Кнопка/плитка с «пружинным» нажатием (как в Telegram).
+class _SLineTapScale extends StatefulWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  const _SLineTapScale({
+    required this.child,
+    this.onTap,
+  });
+  @override
+  State<_SLineTapScale> createState() => _SLineTapScaleState();
+}
+
+class _SLineTapScaleState extends State<_SLineTapScale> {
+  bool _down = false;
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: enabled ? (_) => setState(() => _down = true) : null,
+      onTapUp: enabled ? (_) => setState(() => _down = false) : null,
+      onTapCancel: enabled ? () => setState(() => _down = false) : null,
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: _down ? 0.9 : 1.0,
+        duration: Duration(milliseconds: _down ? 80 : 160),
+        curve: _down ? Curves.easeOut : Curves.easeOutBack,
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Нижняя панель навигации: сплошная, без размытия и «пружинок».
+/// Активная вкладка выделяется акцентом, остальные — приглушённым цветом.
+/// Фон панели продолжается под системной полосой жестов.
 class _TgIosBottomBar extends StatelessWidget {
   final int index;
   final ValueChanged<int> onChanged;
@@ -539,7 +804,7 @@ class _TgIosBottomBar extends StatelessWidget {
   });
 
   static const _items = <(IconData, String)>[
-    (Icons.person_rounded, 'Контакты'),
+    (Icons.people_alt_rounded, 'Контакты'),
     (Icons.phone_rounded, 'Звонки'),
     (Icons.chat_bubble_rounded, 'Чаты'),
     (Icons.settings_rounded, 'Настройки'),
@@ -547,40 +812,143 @@ class _TgIosBottomBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final mq = MediaQuery.of(context);
-    final isTablet = mq.size.shortestSide >= 600;
-    final barH = isTablet ? 46.0 : 50.0;
-    final maxW = isTablet ? 400.0 : (mq.size.width * 0.92).clamp(280.0, 420.0);
+    return AnimatedBuilder(
+      animation: themeCtrl,
+      builder: (context, _) {
+        final isTablet = slineIsTabletSplit(MediaQuery.sizeOf(context));
+        final bottomInset = MediaQuery.paddingOf(context).bottom;
+        final barH = isTablet ? 52.0 : 56.0;
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            color: themeCtrl.panel,
+            border: Border(
+              top: BorderSide(color: themeCtrl.line, width: 0.5),
+            ),
+          ),
+          child: Padding(
+            padding: EdgeInsets.only(bottom: bottomInset),
+            child: SizedBox(
+              height: barH,
+              child: Row(
+                children: [
+                  for (var i = 0; i < _items.length; i++)
+                    Expanded(
+                      child: _TgBottomTab(
+                        icon: _items[i].$1,
+                        label: _items[i].$2,
+                        selected: index == i,
+                        badge: badges[i] ?? 0,
+                        compact: isTablet,
+                        onTap: () => onChanged(i),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-      child: Center(
-        child: SizedBox(
-          width: maxW,
-          height: barH + 4,
-          child: GlassTabBar.bottom(
-            selectedIndex: index.clamp(0, _items.length - 1),
-            onTabSelected: (i) {
-              HapticFeedback.selectionClick();
-              onChanged(i);
-            },
-            tabs: [
-              for (var i = 0; i < _items.length; i++)
-                GlassTab(
-                  icon: Icon(_items[i].$1, size: isTablet ? 18 : 20),
-                  label: _items[i].$2,
+class _TgBottomTab extends StatefulWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final int badge;
+  final bool compact;
+  final VoidCallback onTap;
+  const _TgBottomTab({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.badge,
+    required this.compact,
+    required this.onTap,
+  });
+
+  @override
+  State<_TgBottomTab> createState() => _TgBottomTabState();
+}
+
+class _TgBottomTabState extends State<_TgBottomTab> {
+  bool _pressed = false;
+
+  void _setPressed(bool v) {
+    if (_pressed == v) return;
+    setState(() => _pressed = v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final on = widget.selected;
+    final color = on ? SLineColors.accentA : themeCtrl.muted;
+    final iconSize = widget.compact ? 23.0 : 24.0;
+    return Semantics(
+      button: true,
+      selected: on,
+      label: widget.label,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => _setPressed(true),
+        onTapUp: (_) => _setPressed(false),
+        onTapCancel: () => _setPressed(false),
+        onTap: widget.onTap,
+        child: AnimatedOpacity(
+          opacity: _pressed ? 0.55 : 1,
+          duration: const Duration(milliseconds: 90),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(widget.icon, size: iconSize, color: color),
+                  if (widget.badge > 0)
+                    Positioned(
+                      top: -5,
+                      left: 14,
+                      child: Container(
+                        constraints: const BoxConstraints(minWidth: 16),
+                        height: 16,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: SLineColors.danger,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: themeCtrl.panel,
+                            width: 1.5,
+                          ),
+                        ),
+                        child: Text(
+                          widget.badge > 99 ? '99+' : '${widget.badge}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.1,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              SizedBox(height: widget.compact ? 2 : 3),
+              Text(
+                widget.label,
+                maxLines: 1,
+                overflow: TextOverflow.clip,
+                style: TextStyle(
+                  fontSize: widget.compact ? 10.5 : 11,
+                  fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+                  letterSpacing: 0.1,
+                  color: color,
+                  height: 1.15,
                 ),
+              ),
             ],
-            barHeight: barH,
-            horizontalPadding: isTablet ? 12 : 4,
-            verticalPadding: 2,
-            showIndicator: true,
-            indicatorPinchStrength: 0.55,
-            selectedIconColor: SLineColors.accentA,
-            unselectedIconColor: const Color(0xFF8E8E93),
-            selectedLabelColor: SLineColors.accentA,
-            unselectedLabelColor: const Color(0xFF8E8E93),
           ),
         ),
       ),
@@ -606,7 +974,8 @@ class ChatListSync {
     try {
       await FirebaseDatabase.instance
           .ref('user_chat_index/$myUid/$chatKey')
-          .set(true);
+          .set(true)
+          .timeout(const Duration(seconds: 6));
     } catch (_) {}
     if (peerUid != null &&
         peerUid.isNotEmpty &&
@@ -616,7 +985,8 @@ class ChatListSync {
       try {
         await FirebaseDatabase.instance
             .ref('user_chat_index/$peerUid/$chatKey')
-            .set(true);
+            .set(true)
+            .timeout(const Duration(seconds: 6));
       } catch (_) {}
     }
     lastChatKey.value = chatKey;
@@ -723,6 +1093,9 @@ class B2Storage {
   static String _bucket = bucketName;
   static DateTime? _authAt;
   static final Map<String, (String, DateTime)> _dlCache = {};
+  /// Если workers.dev недоступен (часто в РФ) — не ждём таймаут
+  /// на каждой загрузке, а сразу идём в публичные хосты.
+  static DateTime? _proxyDownUntil;
 
   /// Получить upload URL + auth через Cloudflare Worker (как на вебе).
   static Future<void> _authorize() async {
@@ -745,7 +1118,7 @@ class B2Storage {
             if (idToken.isNotEmpty) 'Authorization': 'Bearer $idToken',
           },
         )
-        .timeout(const Duration(seconds: 20));
+        .timeout(const Duration(seconds: 8));
 
     if (res.statusCode != 200) {
       throw Exception('B2 proxy ${res.statusCode}: ${res.body}');
@@ -889,22 +1262,37 @@ class B2Storage {
 
   static Future<String> uploadFile(File file, String folder, String uid) async {
     Object? lastErr;
-    // 1) B2 через Cloudflare proxy
+    var large = folder.contains('video') || folder.contains('circle');
     try {
-      return await _uploadB2(file, folder, uid)
-          .timeout(const Duration(seconds: 25));
-    } catch (e) {
-      lastErr = e;
+      large = large || await file.length() > 2 * 1024 * 1024;
+    } catch (_) {}
+
+    // 1) B2 через Cloudflare proxy. workers.dev в некоторых сетях
+    // недоступен: не тратим таймаут на каждую отправку.
+    final proxyDown =
+        _proxyDownUntil != null && DateTime.now().isBefore(_proxyDownUntil!);
+    if (!proxyDown) {
+      try {
+        return await _uploadB2(file, folder, uid)
+            .timeout(Duration(seconds: large ? 180 : 60));
+      } catch (e) {
+        lastErr = e;
+        _proxyDownUntil = DateTime.now().add(const Duration(minutes: 10));
+      }
+    } else {
+      lastErr = 'B2 proxy недоступен';
     }
-    // 2) публичные хосты (catbox / 0x0 / litterbox / gofile / tmpfiles)
+
+    // 2) публичные хосты (litterbox / catbox / gofile / tmpfiles / 0x0)
     try {
-      final url = await MediaFallbacks.upload(file)
-          .timeout(const Duration(seconds: 30));
+      final url = await MediaFallbacks.upload(file, large: large)
+          .timeout(Duration(seconds: large ? 420 : 150));
       if (url != null && url.startsWith('http')) return url;
+      lastErr = 'резервные серверы не приняли файл';
     } catch (e) {
       lastErr = e;
     }
-    throw Exception('Не удалось загрузить файл. $lastErr');
+    throw Exception('Не удалось загрузить файл: $lastErr');
   }
 
   /// Аватарка: B2 → public hosts → data:image (всегда что-то сохранится)
@@ -992,7 +1380,7 @@ class B2Storage {
             },
             body: bytes,
           )
-          .timeout(const Duration(seconds: 30));
+          .timeout(const Duration(seconds: 120));
       if (up.statusCode == 200) {
         final base = _downloadUrl ?? 'https://f005.backblazeb2.com';
         return '$base/file/$bucketName/$name';
@@ -1006,67 +1394,65 @@ class B2Storage {
   }
 }
 
-/// Запасные хосты. catbox часто рвёт соединение — пробуем 0x0/litterbox раньше.
+/// Запасные публичные хосты. Порядок: сначала те, что реально работают
+/// из РФ (0x0.st отключил загрузки — он последний).
 class MediaFallbacks {
-  static Future<String?> upload(File file) async {
-    // tmpfiles часто отдаёт битые ссылки для клиентов — в конце
-    for (final fn in [_zeroX0, _litterbox, _gofile, _catbox, _tmpfiles]) {
+  static Future<String?> upload(File file, {bool large = false}) async {
+    final t = Duration(seconds: large ? 120 : 40);
+    for (final fn in [_litterbox, _catbox, _gofile, _tmpfiles, _zeroX0]) {
       try {
-        final u = await fn(file).timeout(const Duration(seconds: 18));
+        final u =
+            await fn(file, t).timeout(t + const Duration(seconds: 15));
         if (u != null && u.startsWith('http')) return u;
       } catch (_) {}
     }
     return null;
   }
 
-  static Future<String?> _catbox(File file) async {
+  static Future<String?> _catbox(File file, Duration t) async {
     final req = http.MultipartRequest(
         'POST', Uri.parse('https://catbox.moe/user/api.php'));
     req.fields['reqtype'] = 'fileupload';
     req.files.add(await http.MultipartFile.fromPath('fileToUpload', file.path));
-    final res = await req.send().timeout(const Duration(seconds: 15));
-    final body =
-        await res.stream.bytesToString().timeout(const Duration(seconds: 15));
+    final res = await req.send().timeout(t);
+    final body = await res.stream.bytesToString().timeout(t);
     if (res.statusCode == 200 && body.trim().startsWith('http')) {
       return body.trim();
     }
     return null;
   }
 
-  static Future<String?> _litterbox(File file) async {
+  static Future<String?> _litterbox(File file, Duration t) async {
     final req = http.MultipartRequest('POST',
         Uri.parse('https://litterbox.catbox.moe/resources/internals/api.php'));
     req.fields['reqtype'] = 'fileupload';
     req.fields['time'] = '72h';
     req.files.add(await http.MultipartFile.fromPath('fileToUpload', file.path));
-    final res = await req.send().timeout(const Duration(seconds: 15));
-    final body =
-        await res.stream.bytesToString().timeout(const Duration(seconds: 15));
+    final res = await req.send().timeout(t);
+    final body = await res.stream.bytesToString().timeout(t);
     if (res.statusCode == 200 && body.trim().startsWith('http')) {
       return body.trim();
     }
     return null;
   }
 
-  static Future<String?> _zeroX0(File file) async {
+  static Future<String?> _zeroX0(File file, Duration t) async {
     final req = http.MultipartRequest('POST', Uri.parse('https://0x0.st'));
     req.files.add(await http.MultipartFile.fromPath('file', file.path));
-    final res = await req.send().timeout(const Duration(seconds: 15));
-    final body =
-        await res.stream.bytesToString().timeout(const Duration(seconds: 15));
+    final res = await req.send().timeout(t);
+    final body = await res.stream.bytesToString().timeout(t);
     if (res.statusCode == 200 && body.trim().startsWith('http')) {
       return body.trim();
     }
     return null;
   }
 
-  static Future<String?> _tmpfiles(File file) async {
+  static Future<String?> _tmpfiles(File file, Duration t) async {
     final req = http.MultipartRequest(
         'POST', Uri.parse('https://tmpfiles.org/api/v1/upload'));
     req.files.add(await http.MultipartFile.fromPath('file', file.path));
-    final res = await req.send().timeout(const Duration(seconds: 15));
-    final body =
-        await res.stream.bytesToString().timeout(const Duration(seconds: 15));
+    final res = await req.send().timeout(t);
+    final body = await res.stream.bytesToString().timeout(t);
     if (res.statusCode != 200) return null;
     try {
       final j = jsonDecode(body) as Map<String, dynamic>;
@@ -1079,7 +1465,7 @@ class MediaFallbacks {
     }
   }
 
-  static Future<String?> _gofile(File file) async {
+  static Future<String?> _gofile(File file, Duration t) async {
     try {
       final srvRes = await http
           .get(Uri.parse('https://api.gofile.io/servers'))
@@ -1093,9 +1479,8 @@ class MediaFallbacks {
       final req = http.MultipartRequest(
           'POST', Uri.parse('https://$server.gofile.io/uploadFile'));
       req.files.add(await http.MultipartFile.fromPath('file', file.path));
-      final res = await req.send().timeout(const Duration(seconds: 20));
-      final body =
-          await res.stream.bytesToString().timeout(const Duration(seconds: 15));
+      final res = await req.send().timeout(t);
+      final body = await res.stream.bytesToString().timeout(t);
       if (res.statusCode != 200) return null;
       final uj = jsonDecode(body) as Map<String, dynamic>;
       if (uj['status'] != 'ok') return null;
@@ -1239,19 +1624,21 @@ Future<void> enqueuePushNotify({
       final user = FirebaseAuth.instance.currentUser;
       final idToken = await user?.getIdToken();
       if (idToken != null && idToken.isNotEmpty) {
-        final res = await http.post(
-          Uri.parse('${OneSignalConfig.proxyUrl}/api/onesignal/notify'),
-          headers: {
-            'Content-Type': 'application/json; charset=utf-8',
-            'Authorization': 'Bearer $idToken',
-          },
-          body: jsonEncode({
-            'to_uid': toUid,
-            'title': title,
-            'body': body,
-            'chat_key': chatKey ?? '',
-          }),
-        );
+        final res = await http
+            .post(
+              Uri.parse('${OneSignalConfig.proxyUrl}/api/onesignal/notify'),
+              headers: {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Authorization': 'Bearer $idToken',
+              },
+              body: jsonEncode({
+                'to_uid': toUid,
+                'title': title,
+                'body': body,
+                'chat_key': chatKey ?? '',
+              }),
+            )
+            .timeout(const Duration(seconds: 5));
         if (res.statusCode >= 200 && res.statusCode < 300) {
           return;
         }
@@ -1270,7 +1657,7 @@ Future<void> enqueuePushNotify({
         'Content-Type': 'text/plain; charset=utf-8',
       },
       body: utf8.encode('$title: $body'),
-    );
+    ).timeout(const Duration(seconds: 5));
   } catch (_) {}
 }
 
@@ -1319,8 +1706,33 @@ class NtfyListener {
 
 
 
+/// Простой файловый лог отладки (оverflow и т.п.) в Documents
+class _SLineDebugLog {
+  static Future<void> append(String line) async {
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final f = File('${dir.path}/sline_layout_debug.log');
+      final ts = DateTime.now().toIso8601String();
+      await f.writeAsString('$ts $line\n',
+          mode: FileMode.append, flush: false);
+    } catch (_) {}
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  SLineDeepLinks.init();
+  // Оверфлоу/ошибки рендера пишем в файл с именем виджета — чтобы находить виновника
+  FlutterError.onError = (details) {
+    try {
+      final msg = details.exception.toString();
+      if (msg.contains('overflowed') || msg.contains('RenderFlex')) {
+        final ctx = details.context?.toString() ?? '';
+        _SLineDebugLog.append('LAYOUT: $ctx :: ${msg.split('\n').first}');
+      }
+    } catch (_) {}
+    FlutterError.presentError(details);
+  };
   try {
     await LiquidGlassShaders.ensureLoaded();
   try { await LiquidGlassWidgets.initialize(); } catch (_) {}
@@ -1385,61 +1797,124 @@ class SLineApp extends StatelessWidget {
               light ? Brightness.dark : Brightness.light,
           systemNavigationBarColor: themeCtrl.bg,
         ));
+        final cs = light
+            ? ColorScheme.light(
+                primary: SLineColors.accentA,
+                onPrimary: Colors.white,
+                secondary: SLineColors.accentB,
+                onSecondary: Colors.white,
+                surface: themeCtrl.panel,
+                onSurface: themeCtrl.text,
+                error: SLineColors.danger,
+              )
+            : ColorScheme.dark(
+                primary: SLineColors.accentA,
+                onPrimary: Colors.white,
+                secondary: SLineColors.accentB,
+                onSecondary: Colors.white,
+                surface: themeCtrl.panel,
+                onSurface: themeCtrl.text,
+                error: SLineColors.danger,
+              );
         return MaterialApp(
           title: 'SLine',
           debugShowCheckedModeBanner: false,
           theme: ThemeData(
             brightness: light ? Brightness.light : Brightness.dark,
+            pageTransitionsTheme: const PageTransitionsTheme(
+              builders: {
+                TargetPlatform.android: _SLinePageTransitionsBuilder(),
+                TargetPlatform.iOS: _SLinePageTransitionsBuilder(),
+                TargetPlatform.windows: _SLinePageTransitionsBuilder(),
+                TargetPlatform.linux: _SLinePageTransitionsBuilder(),
+                TargetPlatform.macOS: _SLinePageTransitionsBuilder(),
+              },
+            ),
             scaffoldBackgroundColor: themeCtrl.bg,
+            canvasColor: themeCtrl.bg,
             primaryColor: SLineColors.accentA,
             fontFamily: null,
-            colorScheme: light
-                ? ColorScheme.light(
-                    primary: SLineColors.accentA,
-                    secondary: SLineColors.accentB,
-                    surface: themeCtrl.panel,
-                  )
-                : ColorScheme.dark(
-                    primary: SLineColors.accentA,
-                    secondary: SLineColors.accentB,
-                    surface: themeCtrl.panel,
-                  ),
+            colorScheme: cs,
             useMaterial3: true,
             splashFactory: InkSparkle.splashFactory,
+            dividerTheme: DividerThemeData(
+              color: themeCtrl.line,
+              thickness: 0.7,
+              space: 1,
+            ),
             appBarTheme: AppBarTheme(
-              backgroundColor: themeCtrl.panel.withValues(alpha: 0.92),
+              backgroundColor: themeCtrl.panel,
               foregroundColor: themeCtrl.text,
               elevation: 0,
-              centerTitle: false,
+              scrolledUnderElevation: 0.5,
+              centerTitle: true,
+              iconTheme: IconThemeData(color: SLineColors.accentA, size: 24),
+              actionsIconTheme:
+                  IconThemeData(color: SLineColors.accentA, size: 24),
               titleTextStyle: TextStyle(
                 color: themeCtrl.text,
-                fontSize: 18,
+                fontSize: 17.5,
                 fontWeight: FontWeight.w700,
                 letterSpacing: -0.2,
               ),
               surfaceTintColor: Colors.transparent,
+              shadowColor: Colors.black.withValues(alpha: 0.08),
             ),
             cardTheme: CardThemeData(
               elevation: 0,
               color: themeCtrl.panel,
+              surfaceTintColor: Colors.transparent,
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16)),
+                  borderRadius: BorderRadius.circular(14)),
+            ),
+            listTileTheme: ListTileThemeData(
+              iconColor: SLineColors.accentA,
+              textColor: themeCtrl.text,
+              titleTextStyle: TextStyle(
+                  color: themeCtrl.text,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w500),
+              subtitleTextStyle:
+                  TextStyle(color: themeCtrl.muted, fontSize: 13),
+              shape: const RoundedRectangleBorder(),
             ),
             inputDecorationTheme: InputDecorationTheme(
               filled: true,
               fillColor: themeCtrl.input,
+              hintStyle: TextStyle(color: themeCtrl.muted),
+              labelStyle: TextStyle(color: themeCtrl.muted),
+              prefixIconColor: themeCtrl.muted,
+              suffixIconColor: themeCtrl.muted,
               border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(12),
                   borderSide: BorderSide.none),
               enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(12),
                   borderSide: BorderSide.none),
               focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(12),
                   borderSide: const BorderSide(
-                      color: SLineColors.accentA, width: 1.4)),
+                      color: SLineColors.accentA, width: 1.6)),
+              errorBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: const BorderSide(
+                      color: SLineColors.danger, width: 1.2)),
               contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 16, vertical: 14),
+                  horizontal: 14, vertical: 14),
+            ),
+            filledButtonTheme: FilledButtonThemeData(
+              style: FilledButton.styleFrom(
+                backgroundColor: SLineColors.accentA,
+                foregroundColor: Colors.white,
+                elevation: 0,
+                minimumSize: const Size(64, 48),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+                textStyle: const TextStyle(
+                    fontWeight: FontWeight.w600, fontSize: 15.5),
+              ),
             ),
             elevatedButtonTheme: ElevatedButtonThemeData(
               style: ElevatedButton.styleFrom(
@@ -1449,10 +1924,109 @@ class SLineApp extends StatelessWidget {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                 shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14)),
+                    borderRadius: BorderRadius.circular(12)),
                 textStyle: const TextStyle(
-                    fontWeight: FontWeight.w700, fontSize: 15),
+                    fontWeight: FontWeight.w600, fontSize: 15.5),
               ),
+            ),
+            outlinedButtonTheme: OutlinedButtonThemeData(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: SLineColors.accentA,
+                side: BorderSide(
+                    color: SLineColors.accentA.withValues(alpha: 0.45)),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12)),
+                textStyle: const TextStyle(
+                    fontWeight: FontWeight.w600, fontSize: 15),
+              ),
+            ),
+            textButtonTheme: TextButtonThemeData(
+              style: TextButton.styleFrom(
+                foregroundColor: SLineColors.accentA,
+                textStyle: const TextStyle(
+                    fontWeight: FontWeight.w600, fontSize: 15),
+              ),
+            ),
+            dialogTheme: DialogThemeData(
+              backgroundColor: themeCtrl.panel,
+              surfaceTintColor: Colors.transparent,
+              elevation: 12,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16)),
+              titleTextStyle: TextStyle(
+                  color: themeCtrl.text,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700),
+              contentTextStyle: TextStyle(
+                  color: themeCtrl.text, fontSize: 15, height: 1.35),
+            ),
+            bottomSheetTheme: BottomSheetThemeData(
+              backgroundColor: themeCtrl.panel,
+              modalBackgroundColor: themeCtrl.panel,
+              surfaceTintColor: Colors.transparent,
+              elevation: 12,
+              shape: const RoundedRectangleBorder(
+                borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+              ),
+            ),
+            snackBarTheme: SnackBarThemeData(
+              behavior: SnackBarBehavior.floating,
+              backgroundColor: light
+                  ? themeCtrl.panel
+                  : const Color(0xFF2B3A4A),
+              contentTextStyle: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+              insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            ),
+            popupMenuTheme: PopupMenuThemeData(
+              color: themeCtrl.panel,
+              surfaceTintColor: Colors.transparent,
+              elevation: 8,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+              textStyle:
+                  TextStyle(color: themeCtrl.text, fontSize: 15),
+            ),
+            checkboxTheme: CheckboxThemeData(
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(4)),
+              side: BorderSide(color: themeCtrl.muted, width: 1.5),
+              fillColor: WidgetStateProperty.resolveWith((s) =>
+                  s.contains(WidgetState.selected)
+                      ? SLineColors.accentA
+                      : Colors.transparent),
+            ),
+            switchTheme: SwitchThemeData(
+              thumbColor: const WidgetStatePropertyAll(Colors.white),
+              trackColor: WidgetStateProperty.resolveWith((s) =>
+                  s.contains(WidgetState.selected)
+                      ? SLineColors.accentA
+                      : themeCtrl.muted.withValues(alpha: 0.35)),
+              trackOutlineColor:
+                  const WidgetStatePropertyAll(Colors.transparent),
+            ),
+            progressIndicatorTheme: const ProgressIndicatorThemeData(
+              color: SLineColors.accentA,
+            ),
+            tabBarTheme: TabBarThemeData(
+              labelColor: SLineColors.accentA,
+              unselectedLabelColor: themeCtrl.muted,
+              indicatorColor: SLineColors.accentA,
+              dividerColor: Colors.transparent,
+            ),
+            chipTheme: ChipThemeData(
+              backgroundColor: themeCtrl.input,
+              selectedColor: SLineColors.accentA,
+              side: BorderSide.none,
+              labelStyle: TextStyle(color: themeCtrl.text, fontSize: 13.5),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10)),
             ),
           ),
           home: initError != null
@@ -1460,6 +2034,31 @@ class SLineApp extends StatelessWidget {
               : const AuthGate(),
         );
       },
+    );
+  }
+}
+
+class _SLinePageTransitionsBuilder extends PageTransitionsBuilder {
+  const _SLinePageTransitionsBuilder();
+  @override
+  Widget buildTransitions<T>(PageRoute<T> route, BuildContext context,
+      Animation<double> animation, Animation<double> secondaryAnimation,
+      Widget child) {
+    final curved =
+        CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+    final back =
+        CurvedAnimation(parent: secondaryAnimation, curve: Curves.easeOutCubic);
+    // как в Telegram: новый экран въезжает справа, старый уезжает влево
+    return SlideTransition(
+      position: Tween<Offset>(
+              begin: const Offset(1, 0), end: Offset.zero)
+          .animate(curved),
+      child: SlideTransition(
+        position: Tween<Offset>(
+                begin: Offset.zero, end: const Offset(-0.25, 0))
+            .animate(back),
+        child: child,
+      ),
     );
   }
 }
@@ -1483,7 +2082,9 @@ class _Err extends StatelessWidget {
 class SLineAuthLock {
   /// true = ждём код SLine (экран SLineCodeGate)
   static final ValueNotifier<bool> pendingCode = ValueNotifier<bool>(false);
-  /// true = не уходим с LoginScreen (диалог резервных кодов после регистрации)
+  /// ВРЕМЕННО: вход/регистрация без подтверждений. Поставить false, чтобы вернуть.
+  static const bool skipAuthConfirmations = true;
+  /// true = не уходим с LoginScreen, пока идёт вход/регистрация
   static final ValueNotifier<bool> holdLogin = ValueNotifier<bool>(false);
 }
 
@@ -1631,7 +2232,7 @@ class SLineAccounts {
         await slTouchUserSession(u.uid);
         // код при наличии других сессий
         try {
-          if (await slNeedSLineCode(u.uid)) {
+          if (!SLineAuthLock.skipAuthConfirmations && await slNeedSLineCode(u.uid)) {
             SLineAuthLock.pendingCode.value = true;
           }
         } catch (_) {}
@@ -1647,6 +2248,177 @@ class SLineAccounts {
 }
 
 
+/// Deep links: https://sline-chat.web.app/@username и sline://open?u=username
+/// (Android: MethodChannel «sline/deeplink», см. MainActivity.kt)
+class SLineDeepLinks {
+  static const MethodChannel _ch = MethodChannel('sline/deeplink');
+  static final ValueNotifier<String?> pending = ValueNotifier<String?>(null);
+  static bool _inited = false;
+
+  static void init() {
+    if (_inited) return;
+    _inited = true;
+    try {
+      _ch.setMethodCallHandler((call) async {
+        if (call.method == 'onLink') {
+          final u = parseUsername(call.arguments?.toString() ?? '');
+          if (u != null) pending.value = u;
+        }
+        return null;
+      });
+      _ch.invokeMethod<String>('getInitialLink').then((raw) {
+        final u = parseUsername(raw ?? '');
+        if (u != null && pending.value == null) pending.value = u;
+      }, onError: (_) {});
+    } catch (_) {}
+  }
+
+  static String? normalize(String raw) {
+    var s = raw.trim();
+    if (s.startsWith('@')) s = s.substring(1);
+    s = s.toLowerCase();
+    if (s.isEmpty || s.length > 64) return null;
+    if (!RegExp(r'^[\p{L}\p{N}_.-]+$', unicode: true).hasMatch(s)) {
+      return null;
+    }
+    return s;
+  }
+
+  static String? parseUsername(String raw) {
+    try {
+      final uri = Uri.parse(raw.trim());
+      if (uri.scheme == 'sline') {
+        return normalize(
+            uri.queryParameters['u'] ?? uri.queryParameters['username'] ?? '');
+      }
+      if (uri.host == 'sline-chat.web.app' && uri.path.startsWith('/@')) {
+        final pathPart = uri.path.substring(2);
+        String decoded;
+        try {
+          decoded = Uri.decodeComponent(pathPart);
+        } catch (_) {
+          decoded = pathPart;
+        }
+        return normalize(decoded);
+      }
+    } catch (_) {}
+    return null;
+  }
+}
+
+/// Открывает публичный канал/группу по @username из deep link.
+Future<void> openSlineUsernameLink(
+  BuildContext context,
+  User user,
+  String rawUsername, {
+  Profile? myProfile,
+}) async {
+  final uname = SLineDeepLinks.normalize(rawUsername);
+  if (uname == null) return;
+
+  void toast(String m) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+  }
+
+  // Канал
+  try {
+    final cs = await FirebaseDatabase.instance.ref('channels').get();
+    if (cs.exists && cs.value is Map) {
+      for (final e in (cs.value as Map).entries) {
+        if (e.value is! Map) continue;
+        final d = Map<String, dynamic>.from(e.value as Map);
+        final u1 = (d['username'] ?? '').toString().toLowerCase();
+        final u2 = (d['slug'] ?? '').toString().toLowerCase();
+        if (u1 != uname && u2 != uname) continue;
+        final id = e.key.toString();
+        if (!context.mounted) return;
+        final adminId = (d['admin_id'] ?? d['owner_id'] ?? '').toString();
+        await Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => ChannelScreen(
+            user: user,
+            channelId: id,
+            chatKey: slEntityIndexKeyFor(id, d, true),
+            channelName: (d['name'] ?? d['title'] ?? '@$uname').toString(),
+            avatarUrl: (d['avatar_url'] ?? d['avatarUrl'])?.toString(),
+            description: (d['description'] ?? '').toString(),
+            isAdmin: adminId == user.uid,
+            isPublic: d['public'] != false && d['is_public'] != false,
+            slug: u2.isNotEmpty ? u2 : u1,
+          ),
+        ));
+        return;
+      }
+    }
+  } catch (_) {}
+
+  // Группа
+  try {
+    final gs = await FirebaseDatabase.instance.ref('groups').get();
+    if (gs.exists && gs.value is Map) {
+      for (final e in (gs.value as Map).entries) {
+        if (e.value is! Map) continue;
+        final d = Map<String, dynamic>.from(e.value as Map);
+        if ((d['type'] ?? '').toString().toLowerCase() == 'channel') continue;
+        final u1 = (d['username'] ?? '').toString().toLowerCase();
+        final u2 = (d['slug'] ?? '').toString().toLowerCase();
+        if (u1 != uname && u2 != uname) continue;
+        final id = e.key.toString();
+        final chatKey = id.startsWith('g_') ? id : 'g_$id';
+        bool member = false;
+        try {
+          final ms = await FirebaseDatabase.instance
+              .ref('group_members/$id/${user.uid}')
+              .get();
+          member = ms.exists;
+        } catch (_) {}
+        if (!member) {
+          final isPublic = d['public'] != false && d['is_public'] != false;
+          if (!isPublic) {
+            toast('Это закрытая группа. Нужна ссылка-приглашение.');
+            return;
+          }
+          try {
+            await FirebaseDatabase.instance
+                .ref('group_members/$id/${user.uid}')
+                .set({'role': 'member', 'muted': false});
+            await FirebaseDatabase.instance
+                .ref('user_chat_index/${user.uid}/$chatKey')
+                .set(true);
+          } catch (_) {
+            toast(
+                'Не удалось вступить в группу. Возможно, аккаунт ещё на проверке.');
+            return;
+          }
+        }
+        if (!context.mounted) return;
+        final name = (d['name'] ?? d['title'] ?? '@$uname').toString();
+        final avatar = (d['avatar_url'] ?? d['avatarUrl'])?.toString();
+        final slug = u2.isNotEmpty ? u2 : u1;
+        final peer = Profile(
+          id: chatKey,
+          firstName: name,
+          username: slug,
+          avatarUrl: avatar,
+          color: '#6D5DF6',
+          bio: (d['admin_id'] ?? d['owner_id'] ?? '').toString(),
+        );
+        await Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => ChatScreen(
+            user: user,
+            peer: peer,
+            chatKey: chatKey,
+            myProfile: myProfile,
+          ),
+        ));
+        return;
+      }
+    }
+  } catch (_) {}
+
+  toast('Канал или группа @$uname не найдены');
+}
+
 class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
   @override
@@ -1661,6 +2433,18 @@ class AuthGate extends StatelessWidget {
         }
         // После перезапуска: восстановить pending из RTDB
         if (s.hasData) {
+          // Без подтверждений входа не ждём чтение флага из RTDB: иначе при
+          // медленной сети или недоступном workers.dev вход «зависает»
+          // на спиннере вместо перехода в чаты.
+          if (SLineAuthLock.skipAuthConfirmations) {
+            return ValueListenableBuilder<bool>(
+              valueListenable: SLineAuthLock.holdLogin,
+              builder: (_, hold, __) {
+                if (hold) return const LoginScreen();
+                return MainShell(user: s.data!);
+              },
+            );
+          }
           return FutureBuilder<bool>(
             future: slIsAwaitingLoginCode(s.data!.uid),
             builder: (context, aw) {
@@ -1669,7 +2453,8 @@ class AuthGate extends StatelessWidget {
                     backgroundColor: themeCtrl.bg,
                     body: const Center(child: CircularProgressIndicator()));
               }
-              final mustCode = (aw.data == true) || SLineAuthLock.pendingCode.value;
+              final mustCode = !SLineAuthLock.skipAuthConfirmations &&
+                  ((aw.data == true) || SLineAuthLock.pendingCode.value);
               if (mustCode) {
                 SLineAuthLock.pendingCode.value = true;
                 return SLineCodeGate(user: s.data!);
@@ -1680,7 +2465,9 @@ class AuthGate extends StatelessWidget {
                   return ValueListenableBuilder<bool>(
                     valueListenable: SLineAuthLock.holdLogin,
                     builder: (_, hold, __) {
-                      if (pending) return SLineCodeGate(user: s.data!);
+                      if (pending && !SLineAuthLock.skipAuthConfirmations) {
+                        return SLineCodeGate(user: s.data!);
+                      }
                       if (hold) return const LoginScreen();
                       return MainShell(user: s.data!);
                     },
@@ -1751,9 +2538,7 @@ class _SLineCodeGateState extends State<SLineCodeGate> {
             DateTime.now().millisecondsSinceEpoch - oldTs < 5 * 60 * 1000) {
           code = oldC;
         } else {
-          code = (100000 +
-                  (DateTime.now().millisecondsSinceEpoch % 900000))
-              .toString();
+          code = generateLoginCode();
           await FirebaseDatabase.instance
               .ref('sessions/$uid/last_login_code')
               .set({
@@ -1762,9 +2547,7 @@ class _SLineCodeGateState extends State<SLineCodeGate> {
           });
         }
       } catch (_) {
-        code = (100000 +
-                (DateTime.now().millisecondsSinceEpoch % 900000))
-            .toString();
+        code = generateLoginCode();
       }
       try {
         await FirebaseDatabase.instance.ref('pending_login_codes/$uid/$code').set({
@@ -1955,17 +2738,8 @@ class _SLineCodeGateState extends State<SLineCodeGate> {
           }
         }
       }
-      if (!ok) {
-        for (final key in {entered, digits}) {
-          if (key.isEmpty) continue;
-          final dl =
-              await FirebaseDatabase.instance.ref('device_link/$key').get();
-          if (dl.exists) {
-            ok = true;
-            break;
-          }
-        }
-      }
+      // device_link больше не читается: rules отдают его только владельцу,
+      // а любой чужой код должен считаться неверным без исключения.
       // sessions last_login_code
       if (!ok) {
         try {
@@ -2086,7 +2860,7 @@ class _SLineCodeGateState extends State<SLineCodeGate> {
     return Scaffold(
       backgroundColor: themeCtrl.bg,
       body: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2220,6 +2994,7 @@ class Profile {
   final String? bio;
   final bool isSaved;
   final bool isBot;
+  final bool isVerified;
   Profile({
     required this.id,
     required this.firstName,
@@ -2231,6 +3006,7 @@ class Profile {
     this.bio,
     this.isSaved = false,
     this.isBot = false,
+    this.isVerified = false,
   });
   String get displayName {
     if (isSaved) return 'Избранное';
@@ -2272,6 +3048,9 @@ class Profile {
       avatarUrl: av,
       bio: data['bio']?.toString(),
       isBot: isBot,
+      isVerified: data['verified'] == true ||
+          data['verified'] == 1 ||
+          data['verified'].toString() == 'true',
     );
   }
 
@@ -2306,6 +3085,31 @@ class ChatPreview {
     this.kind = 'dm',
     this.unread = 0,
   });
+
+  ChatPreview copyWith({
+    String? peerId,
+    Profile? peer,
+    String? lastMessage,
+    int? lastAt,
+    bool? isSaved,
+    bool? pinned,
+    bool? archived,
+    String? kind,
+    int? unread,
+  }) {
+    return ChatPreview(
+      chatKey: chatKey,
+      peerId: peerId ?? this.peerId,
+      peer: peer ?? this.peer,
+      lastMessage: lastMessage ?? this.lastMessage,
+      lastAt: lastAt ?? this.lastAt,
+      isSaved: isSaved ?? this.isSaved,
+      pinned: pinned ?? this.pinned,
+      archived: archived ?? this.archived,
+      kind: kind ?? this.kind,
+      unread: unread ?? this.unread,
+    );
+  }
 }
 
 /// Tenor + Giphy fallback для GIF
@@ -2408,6 +3212,22 @@ String sanitizeChatText(String s) {
 String normalizeMediaUrl(String raw) {
   var u = raw.trim();
   if (u.isEmpty) return u;
+  // Протокол-относительные ссылки с веба: //host/path → https://host/path
+  if (u.startsWith('//')) u = 'https:$u';
+  // Не даём подсунуть javascript:/data:text/html и т.п.
+  // http(s), data-медиа, blob и локальные файлы (file://, /path, content://)
+  // нужны для показа уже отправленных и ещё загружаемых медиа.
+  final low = u.toLowerCase();
+  final safe = low.startsWith('http://') ||
+      low.startsWith('https://') ||
+      low.startsWith('data:image/') ||
+      low.startsWith('data:audio/') ||
+      low.startsWith('data:video/') ||
+      low.startsWith('blob:') ||
+      low.startsWith('file://') ||
+      low.startsWith('content://') ||
+      u.startsWith('/');
+  if (!safe) return '';
   // Повторное декодирование %XX (веб иногда двойно кодирует)
   for (var i = 0; i < 2; i++) {
     try {
@@ -2445,6 +3265,8 @@ class ChatMessage {
   final bool fromSline;
   /// emoji → list of user ids (как на вебе)
   final Map<String, List<String>> reactions;
+  /// Канонические данные подарка (web/mobile), null для остальных сообщений
+  final GiftInfo? gift;
   ChatMessage({
     required this.id,
     required this.senderId,
@@ -2458,6 +3280,7 @@ class ChatMessage {
     this.pinned = false,
     this.fromSline = false,
     this.reactions = const {},
+    this.gift,
   });
 
   static const reactionEmojis = ['❤️', '😂', '👍', '😮', '😢', '🔥'];
@@ -2476,15 +3299,36 @@ class ChatMessage {
       }
     }
     // web reply format: content starts with ↪ #id|preview\n
-    String content = (data['content'] ?? data['text'] ?? '').toString();
+    // text (web) приоритетнее content (старый мобильный), но старые мобильные
+    // сообщения хранят только content — поддерживаем оба варианта.
+    String content =
+        (data['text'] ?? data['content'] ?? '').toString();
     content = sanitizeChatText(content);
     String? replyId;
     String? replyPrev;
     final m = RegExp(r'^↪ #([^|]+)\|([^\n]*)\n([\s\S]*)$').firstMatch(content);
     if (m != null) {
-      replyId = m.group(1);
+      replyId = m.group(1)?.trim();
       replyPrev = m.group(2);
       content = m.group(3) ?? '';
+    }
+    // Веб и новые клиенты хранят ответ в отдельных полях reply_to / reply_text
+    if (replyId == null || replyId.isEmpty) {
+      final r = data['reply_to'] ?? data['replyTo'] ?? data['reply_to_msg_id'];
+      final rs = r?.toString().trim() ?? '';
+      if (rs.isNotEmpty) replyId = rs;
+    }
+    if (replyPrev == null || replyPrev.isEmpty) {
+      final rt = data['reply_text'] ?? data['replyText'];
+      if (rt != null) {
+        final rts = rt.toString();
+        if (rts.isNotEmpty) replyPrev = rts;
+      }
+    }
+    if (replyId == null || replyId.isEmpty) {
+      replyId = null;
+    } else if (replyPrev == null || replyPrev.isEmpty) {
+      replyPrev = 'Сообщение';
     }
     var type = (data['type'] ?? 'text').toString();
     var fileUrl = (data['file_url'] ??
@@ -2494,18 +3338,39 @@ class ChatMessage {
             data['photo_url'])
         ?.toString();
     if (fileUrl != null) fileUrl = normalizeMediaUrl(fileUrl);
-    // Подарок с веба/приложения
-    if (type == 'gift' ||
-        type == 'scoin_transfer' ||
-        content.startsWith('gift:') ||
-        (data['gift_id'] != null)) {
-      type = type == 'scoin_transfer' ? 'scoin_transfer' : 'gift';
+    // Подарок с веба/приложения: канонический текст emoji|title|cost|0/1|id|instance,
+    // поля gift_* или старые мобильные gift_emoji/gift_name/gift_price.
+    final rawType = type;
+    final gift = giftInfoFromMessageFields(
+      Map<String, dynamic>.from(data),
+      content,
+    );
+    var isGift = rawType == 'gift' || rawType == 'scoin_transfer';
+    if (!isGift && gift != null) {
+      final hasGiftFields = data['gift_id'] != null ||
+          data['gift_emoji'] != null ||
+          data['gift_name'] != null ||
+          data['gift_price'] != null ||
+          data['gift_instance'] != null;
+      if (hasGiftFields || (rawType == 'text' && parseGiftText(content) != null)) {
+        isGift = true;
+      }
+    }
+    GiftInfo? giftOut;
+    if (isGift) {
+      giftOut = gift ??
+          GiftInfo(
+            giftId: 'legacy',
+            emoji: '🎁',
+            title: 'Подарок',
+            cost: 0,
+            collectible: false,
+            instanceId: '',
+            fromId: (data['sender_id'] ?? '').toString(),
+          );
+      if (rawType != 'scoin_transfer') type = 'gift';
       if (fileUrl == null || fileUrl.isEmpty) {
-        fileUrl = (data['gift_id'] ??
-                (content.startsWith('gift:')
-                    ? content.substring(5)
-                    : content))
-            .toString();
+        fileUrl = giftOut.giftId;
       }
     }
     // Аудио-файл не путать с voice, если type=file
@@ -2553,7 +3418,7 @@ class ChatMessage {
         }
       });
     }
-    final sid = (data['sender_id'] ?? '').toString();
+    final sid = (data['sender_id'] ?? data['senderId'] ?? '').toString();
     final fromSline = data['from_sline'] == true ||
         data['system_notice'] == true ||
         sid == kSLineSystemUid;
@@ -2565,11 +3430,12 @@ class ChatMessage {
       type: type,
       fileUrl: fileUrl,
       createdAt: at,
-      replyToId: replyId ?? data['reply_to_msg_id']?.toString(),
+      replyToId: replyId,
       replyPreview: replyPrev,
       pinned: data['pinned'] == true,
       fromSline: fromSline,
       reactions: reactions,
+      gift: giftOut,
     );
   }
 
@@ -2582,99 +3448,649 @@ class ChatMessage {
   }
 }
 
-/// Подарки 1:1 как на веб-версии SLine (id, emoji, name, price, sell)
+/// Подарок 1:1 как на веб-версии SLine (id, emoji, название, цена, коллекционный)
+class GiftDef {
+  final String id;
+  final String emoji;
+  final String title;
+  final int cost;
+  final bool collectible;
+  const GiftDef(this.id, this.emoji, this.title, this.cost,
+      {this.collectible = false});
+  int get refund => cost > 0 ? (cost ~/ 2).clamp(1, 1 << 30) : 1;
+}
+
+/// Канонические данные подарка в сообщении или инвентаре
+class GiftInfo {
+  final String giftId;
+  final String emoji;
+  final String title;
+  final int cost;
+  final bool collectible;
+  final String instanceId;
+  final String fromId;
+  const GiftInfo({
+    required this.giftId,
+    required this.emoji,
+    required this.title,
+    required this.cost,
+    required this.collectible,
+    this.instanceId = '',
+    this.fromId = '',
+  });
+  int get refund => cost > 0 ? (cost ~/ 2).clamp(1, 1 << 30) : 1;
+}
+
 class SLineGifts {
-  /// (id, emoji, name, price, sellPrice)
-  static const items = <(String, String, String, int, int)>[
-    ('gift', '🎁', 'Подарок', 10, 8),
-    ('bear', '🧸', 'Мишка', 15, 13),
-    ('star', '⭐', 'Звезда', 20, 17),
-    ('rose', '🌹', 'Роза', 25, 21),
-    ('heart', '💝', 'Сердце', 30, 26),
-    ('party', '🎉', 'Праздник', 35, 30),
-    ('cake', '🎂', 'Торт', 40, 34),
-    ('bouquet', '💐', 'Букет', 50, 43),
-    ('unicorn', '🦄', 'Единорог', 80, 68),
-    ('diamond', '💎', 'Алмаз', 100, 85),
+  static const List<GiftDef> items = <GiftDef>[
+    GiftDef('rose', '🌹', 'Роза', 15),
+    GiftDef('coffee', '☕', 'Кофе', 20),
+    GiftDef('bear', '🧸', 'Мишка', 20),
+    GiftDef('cake', '🎂', 'Торт', 25),
+    GiftDef('heart', '💝', 'Сердце', 35),
+    GiftDef('rocket', '🚀', 'Ракета', 40),
+    GiftDef('star', '⭐', 'Звезда', 50),
+    GiftDef('diamond', '💎', 'Алмаз', 60),
+    GiftDef('crown', '👑', 'Корона', 80),
+    GiftDef('unicorn', '🦄', 'Единорог', 100),
+    GiftDef('gold_rose', '🥀', 'Золотая роза', 400, collectible: true),
+    GiftDef('trophy', '🏆', 'Кубок', 800, collectible: true),
+    GiftDef('crystal', '💠', 'Кристалл', 1500, collectible: true),
+    GiftDef('dragon', '🐉', 'Дракон', 5000, collectible: true),
+    GiftDef('phoenix', '🔥', 'Феникс', 12000, collectible: true),
+    GiftDef('legend', '✨', 'Легенда', 25000, collectible: true),
+    GiftDef('galaxy', '🌀', 'Галактика', 50000, collectible: true),
+    GiftDef('mythic', '🌌', 'Мифик', 100000, collectible: true),
   ];
 
-  static (String, String, String, int, int)? byId(String? id) {
+  static List<GiftDef> get regular =>
+      items.where((g) => !g.collectible).toList(growable: false);
+
+  static List<GiftDef> get collectible =>
+      items.where((g) => g.collectible).toList(growable: false);
+
+  static GiftDef? byId(String? id) {
     if (id == null || id.isEmpty) return null;
     final clean = id.startsWith('gift:') ? id.substring(5) : id;
     for (final g in items) {
-      if (g.$1 == clean) return g;
+      if (g.id == clean) return g;
     }
     return null;
   }
 
-  static String emojiFor(String? id) => byId(id)?.$2 ?? '🎁';
+  static String emojiFor(String? id) => byId(id)?.emoji ?? '🎁';
 
-  static String labelFor(String? id) => byId(id)?.$3 ?? 'Подарок';
+  static String labelFor(String? id) => byId(id)?.title ?? 'Подарок';
 
-  static int priceFor(String? id) => byId(id)?.$4 ?? 10;
+  static int priceFor(String? id) => byId(id)?.cost ?? 0;
 
-  static int sellFor(String? id) => byId(id)?.$5 ?? 8;
+  static int sellFor(String? id) => byId(id)?.refund ?? 1;
 }
 
-/// SCoin — внутренняя валюта (синхрон с web: tables/profiles/$uid/scoin)
+int _giftInt(dynamic v, [int fallback = 0]) {
+  if (v is num) return v.toInt();
+  if (v == null) return fallback;
+  return int.tryParse(v.toString()) ?? fallback;
+}
+
+bool _giftBool(dynamic v) =>
+    v == true || v == 1 || v?.toString().toLowerCase() == 'true' || v?.toString() == '1';
+
+String encodeGiftText(GiftDef def, String instanceId) =>
+    '${def.emoji}|${def.title}|${def.cost}|${def.collectible ? '1' : '0'}|${def.id}|$instanceId';
+
+/// Строгий разбор канонического текста подарка: emoji|title|cost|0/1|giftId|instanceId
+GiftInfo? parseGiftText(String raw) {
+  final text = raw.trim();
+  if (text.isEmpty) return null;
+  final parts = text.split('|');
+  if (parts.length >= 6) {
+    final cost = int.tryParse(parts[2].trim());
+    final flag = parts[3].trim();
+    final gid = parts[4].trim();
+    if (cost != null &&
+        cost >= 0 &&
+        (flag == '0' || flag == '1') &&
+        gid.isNotEmpty) {
+      final def = SLineGifts.byId(gid);
+      final instance = parts.sublist(5).join('|').trim();
+      return GiftInfo(
+        giftId: def?.id ?? gid,
+        emoji: def?.emoji ?? (parts[0].trim().isNotEmpty ? parts[0].trim() : '🎁'),
+        title: def?.title ?? (parts[1].trim().isNotEmpty ? parts[1].trim() : 'Подарок'),
+        cost: def?.cost ?? cost,
+        collectible: def?.collectible ?? (flag == '1'),
+        instanceId: instance,
+      );
+    }
+  }
+  // старый формат: только эмодзи подарка
+  for (final def in SLineGifts.items) {
+    if (def.emoji == text) {
+      return GiftInfo(
+        giftId: def.id,
+        emoji: def.emoji,
+        title: def.title,
+        cost: def.cost,
+        collectible: def.collectible,
+        instanceId: 'legacy',
+      );
+    }
+  }
+  final hasWord = RegExp(r'[A-Za-zА-Яа-яЁё0-9]').hasMatch(text);
+  final hasEmoji = text.runes.any((r) => r > 0x2000);
+  if (text.length <= 4 && !hasWord && hasEmoji) {
+    return const GiftInfo(
+      giftId: 'legacy',
+      emoji: '🎁',
+      title: 'Подарок',
+      cost: 0,
+      collectible: false,
+      instanceId: 'legacy',
+    );
+  }
+  return null;
+}
+
+/// Разбор записи инвентаря user_gifts (канонической веб-формат или старой мобильной)
+GiftInfo giftInfoFromInventoryRecord(String instanceId, Map data) {
+  final gid = (data['gift_id'] ?? '').toString().trim();
+  final def = SLineGifts.byId(gid);
+  final storedEmoji = (data['emoji'] ?? data['gift_emoji'] ?? '').toString().trim();
+  final storedTitle = (data['title'] ?? data['gift_name'] ?? '').toString().trim();
+  final rawCost = _giftInt(data['cost'], 0);
+  final legacyPrice = _giftInt(data['gift_price'], 0);
+  final storedCost = rawCost > 0 ? rawCost : legacyPrice;
+  final collectible = def?.collectible ??
+      (_giftBool(data['collectible']) || _giftBool(data['gift_collectible']));
+  return GiftInfo(
+    giftId: def?.id ?? (gid.isNotEmpty ? gid : 'legacy'),
+    emoji: def?.emoji ?? (storedEmoji.isNotEmpty ? storedEmoji : '🎁'),
+    title: def?.title ?? (storedTitle.isNotEmpty ? storedTitle : 'Подарок'),
+    cost: def?.cost ?? (storedCost > 0 ? storedCost : 0),
+    collectible: collectible,
+    instanceId: instanceId,
+    fromId: (data['from_id'] ?? data['fromId'] ?? '').toString(),
+  );
+}
+
+/// Поля подарка из сообщения (веб: gift_*, старый мобильный: gift_emoji/gift_name/gift_price)
+GiftInfo? giftInfoFromMessageFields(Map data, String rawText) {
+  final type = (data['type'] ?? '').toString();
+  final parsed = parseGiftText(rawText);
+  final hasGiftField = data['gift_id'] != null ||
+      data['gift_emoji'] != null ||
+      data['gift_name'] != null ||
+      data['gift_price'] != null;
+  final trimmed = rawText.trimLeft();
+  final isGift = type == 'gift' ||
+      hasGiftField ||
+      parsed != null ||
+      trimmed.startsWith('gift:');
+  if (!isGift) return null;
+  final gidRaw = (data['gift_id'] ?? '').toString().trim();
+  final gid = gidRaw.isNotEmpty ? gidRaw : (parsed?.giftId ?? '');
+  final def = SLineGifts.byId(gid);
+  final storedEmoji = (data['gift_emoji'] ?? data['emoji'] ?? '').toString().trim();
+  final storedTitle =
+      (data['gift_title'] ?? data['gift_name'] ?? data['title'] ?? '').toString().trim();
+  final rawCost = _giftInt(data['gift_cost'], 0);
+  final legacyPrice = _giftInt(data['gift_price'], 0);
+  final storedCost = rawCost > 0 ? rawCost : legacyPrice;
+  final storedColl = _giftBool(data['gift_collectible']) || _giftBool(data['collectible']);
+  final instance = (data['gift_instance'] ?? data['giftInstance'] ?? parsed?.instanceId ?? '')
+      .toString()
+      .trim();
+  return GiftInfo(
+    giftId: def?.id ?? (gid.isNotEmpty ? gid : (parsed?.giftId ?? 'legacy')),
+    emoji: def?.emoji ?? (storedEmoji.isNotEmpty ? storedEmoji : (parsed?.emoji ?? '🎁')),
+    title: def?.title ?? (storedTitle.isNotEmpty ? storedTitle : (parsed?.title ?? 'Подарок')),
+    cost: def?.cost ?? (storedCost > 0 ? storedCost : (parsed?.cost ?? 0)),
+    collectible: def?.collectible ?? (storedColl || parsed?.collectible == true),
+    instanceId: instance,
+    fromId: (data['sender_id'] ?? data['senderId'] ?? '').toString(),
+  );
+}
+
+/// SCoin / SLCoin — единый кошелёк профиля.
+/// Каноническое поле slcoin (как в вебе), резервное scoin (старые мобильные аккаунты).
+/// При любом изменении оба поля синхронизируются, чтобы веб и приложение видели один баланс.
 class SCoin {
+  static const int _maxBalance = 1000000000;
+
+  static int _fieldTimestamp(Map m, String key) {
+    final v = m[key];
+    if (v is num) return v.toInt();
+    return int.tryParse(v?.toString() ?? '') ?? 0;
+  }
+
+  static int? _field(Map m, String key) {
+    final v = m[key];
+    if (v == null) return null;
+    final n = v is num ? v.toInt() : int.tryParse(v.toString());
+    return n?.clamp(0, _maxBalance);
+  }
+
+  /// Единый баланс: канонические slcoin/scoin. Если оба поля различаются
+  /// (старые аккаунты: веб писал slcoin, приложение — scoin), побеждает
+  /// поле с более свежим timestamp. При равенстве — slcoin.
+  static int _fromMap(Map? m) {
+    if (m == null) return 0;
+    final sl = _field(m, 'slcoin');
+    final sc = _field(m, 'scoin');
+    if (sl != null && sc != null) {
+      if (sl == sc) return sl;
+      final slTs = _fieldTimestamp(m, 'slcoin_updated');
+      final scTs = _fieldTimestamp(m, 'scoin_updated');
+      if (scTs > slTs) return sc;
+      return sl;
+    }
+    return sl ?? sc ?? 0;
+  }
+
   static Future<int> balance(String uid) async {
     try {
       final snap = await FirebaseDatabase.instance
-          .ref('tables/profiles/$uid/scoin')
+          .ref('tables/profiles/$uid')
           .get();
-      final v = snap.value;
-      if (v is num) return v.toInt().clamp(0, 1 << 30);
-      if (v is String) return (int.tryParse(v) ?? 0).clamp(0, 1 << 30);
-    } catch (_) {}
-    return 0;
-  }
-
-  static Future<void> setBalance(String uid, int n) async {
-    n = n.clamp(0, 1 << 30);
-    await FirebaseDatabase.instance.ref('tables/profiles/$uid').update({
-      'scoin': n,
-      'scoin_updated': DateTime.now().millisecondsSinceEpoch,
-    });
-  }
-
-  /// Первый вход — 10 SCoin
-  static Future<int> ensureStarter(String uid) async {
-    final b = await balance(uid);
-    if (b > 0) return b;
-    try {
-      final flag = await FirebaseDatabase.instance
-          .ref('tables/profiles/$uid/scoin_granted')
-          .get();
-      if (flag.exists) return b;
-      await FirebaseDatabase.instance.ref('tables/profiles/$uid').update({
-        'scoin': 10,
-        'scoin_granted': true,
-        'scoin_updated': DateTime.now().millisecondsSinceEpoch,
-      });
-      return 100;
+      if (!snap.exists || snap.value is! Map) return 0;
+      return _fromMap(Map<dynamic, dynamic>.from(snap.value as Map));
     } catch (_) {
-      return b;
+      return 0;
     }
   }
 
-  static Future<bool> spend(String uid, int amount) async {
-    final b = await balance(uid);
-    if (b < amount) return false;
-    await setBalance(uid, b - amount);
-    return true;
+  static Future<void> setBalance(String uid, int n) async {
+    n = n.clamp(0, _maxBalance);
+    final ref = FirebaseDatabase.instance.ref('tables/profiles/$uid');
+    try {
+      final probe = await ref.get();
+      if (!probe.exists) return;
+      await ref.runTransaction((raw) {
+        if (raw is! Map) return Transaction.abort();
+        final out = Map<Object?, Object?>.from(raw);
+        final now = DateTime.now().millisecondsSinceEpoch;
+        out['slcoin'] = n;
+        out['scoin'] = n;
+        out['scoin_updated'] = now;
+        out['slcoin_updated'] = now;
+        return Transaction.success(out);
+      }, applyLocally: false);
+    } catch (_) {}
   }
 
-  static Future<void> add(String uid, int amount) async {
-    final b = await balance(uid);
-    await setBalance(uid, b + amount);
+  /// Атомарно меняет баланс (delta < 0 — списание). Возвращает новый баланс или -1.
+  static Future<int> change(String uid, int delta,
+      {bool requireFunds = false}) async {
+    if (delta == 0) return balance(uid);
+    final ref = FirebaseDatabase.instance.ref('tables/profiles/$uid');
+    try {
+      final probe = await ref.get();
+      if (!probe.exists || probe.value is! Map) return -1;
+    } catch (_) {
+      return -1;
+    }
+    try {
+      final tx = await ref.runTransaction((raw) {
+        if (raw is! Map) return Transaction.abort();
+        final cur = _fromMap(Map<dynamic, dynamic>.from(raw));
+        if (requireFunds && cur + delta < 0) {
+          return Transaction.abort();
+        }
+        final next = (cur + delta).clamp(0, _maxBalance);
+        final out = Map<Object?, Object?>.from(raw);
+        final now = DateTime.now().millisecondsSinceEpoch;
+        out['slcoin'] = next;
+        out['scoin'] = next;
+        out['scoin_updated'] = now;
+        out['slcoin_updated'] = now;
+        return Transaction.success(out);
+      }, applyLocally: false);
+      if (!tx.committed) return -1;
+      final v = tx.snapshot.value;
+      if (v is Map) return _fromMap(Map<dynamic, dynamic>.from(v));
+      return await balance(uid);
+    } catch (_) {
+      return -1;
+    }
   }
+
+  /// Ключи RTDB не допускают . # $ [ ] / — нормализуем ключ идемпотентности.
+  static String _safeClaimKey(String key) =>
+      key.replaceAll(RegExp(r'[.#$\[\]/]'), '_');
+
+  /// Атомарное начисление с маркером идемпотентности (wallet_claims).
+  /// >= 0 — новый баланс; -2 — уже начислялось; -1 — ошибка.
+  static Future<int> claimCredit(String uid, int amount, String claimKey) async {
+    if (amount <= 0 || claimKey.isEmpty) return -1;
+    claimKey = _safeClaimKey(claimKey);
+    final ref = FirebaseDatabase.instance.ref('tables/profiles/$uid');
+    try {
+      final probe = await ref.get();
+      if (!probe.exists || probe.value is! Map) return -1;
+    } catch (_) {
+      return -1;
+    }
+    try {
+      final tx = await ref.runTransaction((raw) {
+        if (raw is! Map) return Transaction.abort();
+        final m = Map<Object?, Object?>.from(raw);
+        final claimsRaw = m['wallet_claims'];
+        final claims = claimsRaw is Map
+            ? Map<Object?, Object?>.from(claimsRaw)
+            : <Object?, Object?>{};
+        if (_giftBool(claims[claimKey])) return Transaction.abort();
+        final cur = _fromMap(Map<dynamic, dynamic>.from(raw));
+        final next = (cur + amount).clamp(0, _maxBalance);
+        final now = DateTime.now().millisecondsSinceEpoch;
+        m['slcoin'] = next;
+        m['scoin'] = next;
+        m['scoin_updated'] = now;
+        m['slcoin_updated'] = now;
+        claims[claimKey] = true;
+        m['wallet_claims'] = claims;
+        return Transaction.success(m);
+      }, applyLocally: false);
+      if (!tx.committed) {
+        return await isClaimed(uid, claimKey) ? -2 : -1;
+      }
+      final v = tx.snapshot.value;
+      if (v is Map) return _fromMap(Map<dynamic, dynamic>.from(v));
+      return await balance(uid);
+    } catch (_) {
+      return await isClaimed(uid, claimKey) ? -2 : -1;
+    }
+  }
+
+  static Future<bool> isClaimed(String uid, String claimKey) async {
+    try {
+      final snap = await FirebaseDatabase.instance
+          .ref('tables/profiles/$uid/wallet_claims/${_safeClaimKey(claimKey)}')
+          .get();
+      return snap.exists && _giftBool(snap.value);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Первый вход — 10 SCoin (один раз). Возвращает актуальный баланс.
+  static Future<int> ensureStarter(String uid) async {
+    final ref = FirebaseDatabase.instance.ref('tables/profiles/$uid');
+    try {
+      final probe = await ref.get();
+      if (!probe.exists || probe.value is! Map) {
+        return await balance(uid);
+      }
+      final cur = Map<dynamic, dynamic>.from(probe.value as Map);
+      if (_giftBool(cur['scoin_granted'])) return _fromMap(cur);
+      final hasWallet = cur.containsKey('slcoin') || cur.containsKey('scoin');
+      if (hasWallet && _fromMap(cur) > 0) return _fromMap(cur);
+      final tx = await ref.runTransaction((raw) {
+        if (raw is! Map) return Transaction.abort();
+        final m = Map<dynamic, dynamic>.from(raw);
+        if (_giftBool(m['scoin_granted'])) return Transaction.abort();
+        final has = m.containsKey('slcoin') || m.containsKey('scoin');
+        if (has && _fromMap(m) > 0) return Transaction.abort();
+        final now = DateTime.now().millisecondsSinceEpoch;
+        m['slcoin'] = 10;
+        m['scoin'] = 10;
+        m['scoin_granted'] = true;
+        m['scoin_updated'] = now;
+        m['slcoin_updated'] = now;
+        return Transaction.success(m);
+      }, applyLocally: false);
+      if (tx.committed) return 10;
+      return await balance(uid);
+    } catch (_) {
+      return await balance(uid);
+    }
+  }
+
+  /// Атомарное списание. true — деньги списаны.
+  static Future<bool> spend(String uid, int amount) async {
+    if (amount <= 0) return true;
+    final r = await change(uid, -amount, requireFunds: true);
+    return r >= 0;
+  }
+
+  /// Атомарное начисление. true — баланс обновлён.
+  static Future<bool> add(String uid, int amount) async {
+    if (amount <= 0) return true;
+    final r = await change(uid, amount);
+    return r >= 0;
+  }
+
+  /// Начисление с короткими повторами (используется при откате/возврате).
+  static Future<bool> addRetry(String uid, int amount,
+      {int attempts = 3}) async {
+    if (amount <= 0) return true;
+    for (var i = 0; i < attempts; i++) {
+      if (await add(uid, amount)) return true;
+      await Future.delayed(const Duration(milliseconds: 180));
+    }
+    return false;
+  }
+}
+
+String newGiftInstanceId(String uid) {
+  final ms = DateTime.now().millisecondsSinceEpoch;
+  final suffix = uid.length >= 4 ? uid.substring(uid.length - 4) : uid;
+  return 'g_${ms}_$suffix';
+}
+
+/// Канонические поля подарка в сообщении (плюс legacy-алиасы для старых клиентов).
+Map<String, dynamic> canonicalGiftMessageFields(
+    GiftDef def, String instanceId) {
+  final text = encodeGiftText(def, instanceId);
+  return {
+    'content': text,
+    'text': text,
+    'type': 'gift',
+    'media_url': def.id,
+    'file_url': def.id,
+    'gift_id': def.id,
+    'gift_emoji': def.emoji,
+    'gift_title': def.title,
+    'gift_cost': def.cost,
+    'gift_collectible': def.collectible,
+    'gift_instance': instanceId,
+    // legacy-алиасы для старых сборок мобильного клиента
+    'gift_name': def.title,
+    'gift_price': def.cost,
+    'gift_sell': def.refund,
+  };
+}
+
+/// Каноническая запись инвентаря user_gifts/$owner/$instanceId.
+Map<String, dynamic> canonicalGiftInventoryRecord(
+  GiftDef def,
+  String instanceId, {
+  required String fromId,
+  required String fromName,
+}) {
+  final nowMs = DateTime.now().millisecondsSinceEpoch;
+  return {
+    'gift_id': def.id,
+    'emoji': def.emoji,
+    'title': def.title,
+    'cost': def.cost,
+    'collectible': def.collectible,
+    'from_id': fromId,
+    'from_name': fromName,
+    'listed_price': 0,
+    'created_at': nowMs,
+    'created_at_ms': nowMs,
+    // legacy-алиасы для старых сборок мобильного клиента
+    'id': instanceId,
+    'gift_emoji': def.emoji,
+    'gift_name': def.title,
+    'gift_price': def.cost,
+    'gift_sell': def.refund,
+    'visible': true,
+  };
+}
+
+/// Атомарно продаёт подарок системы: сначала условно удаляет запись
+/// (транзакция), затем начисляет половину стоимости. При ошибке начисления
+/// возвращает запись обратно. Возвращает начисленную сумму или null.
+Future<int?> sellOwnedGiftMobile(String uid, String instanceId) async {
+  if (instanceId.isEmpty || instanceId == 'legacy') return null;
+  final ref = FirebaseDatabase.instance.ref('user_gifts/$uid/$instanceId');
+  Map<dynamic, dynamic>? captured;
+  try {
+    final tx = await ref.runTransaction((raw) {
+      if (raw is! Map) return Transaction.abort();
+      captured = Map<dynamic, dynamic>.from(raw);
+      return Transaction.success(null);
+    }, applyLocally: false);
+    if (!tx.committed) return null;
+  } catch (_) {
+    return null;
+  }
+  final info = giftInfoFromInventoryRecord(instanceId, captured ?? {});
+  final refund = info.refund;
+  final credit = await SCoin.claimCredit(uid, refund, 'sale_$instanceId');
+  if (credit == -1) {
+    try {
+      if (captured != null) await ref.set(captured);
+    } catch (_) {}
+    return null;
+  }
+  // Подарок исчезает из магазина и предложений (best-effort, только свои узлы)
+  try {
+    await FirebaseDatabase.instance
+        .ref('gift_shop/$uid/$instanceId')
+        .remove();
+  } catch (_) {}
+  try {
+    await FirebaseDatabase.instance
+        .ref('gift_offers/$uid/$instanceId')
+        .remove();
+  } catch (_) {}
+  return refund;
+}
+
+String newWalletTxId(String uid) {
+  final ms = DateTime.now().millisecondsSinceEpoch;
+  final suffix = uid.length >= 4 ? uid.substring(uid.length - 4) : uid;
+  return 'w_${ms}_$suffix';
+}
+
+/// Безопасный перевод SCoin в рамках правил RTDB: отправитель атомарно
+/// списывает свои SCoin и кладёт «чек» в gift_offers/$toUid/$txId/$fromUid
+/// (этот узел может создать отправитель и удалить/получить получатель).
+/// Получатель забирает чек через claimIncomingTransfers (однократно).
+/// Возвращает txId или null при ошибке.
+Future<String?> sendScoinTransferPending({
+  required String fromUid,
+  required String fromName,
+  required String toUid,
+  required int amount,
+}) async {
+  if (amount <= 0 || fromUid == toUid || toUid.isEmpty) return null;
+  final txId = newWalletTxId(fromUid);
+  final spent = await SCoin.spend(fromUid, amount);
+  if (!spent) return null;
+  final nowMs = DateTime.now().millisecondsSinceEpoch;
+  try {
+    await FirebaseDatabase.instance
+        .ref('gift_offers/$toUid/$txId/$fromUid')
+        .set({
+      'from_id': fromUid,
+      'from_name': fromName,
+      'kind': 'scoin_transfer',
+      'amount': amount,
+      'created_at': nowMs,
+    });
+  } catch (_) {
+    await SCoin.claimCredit(fromUid, amount, 'transfer_refund_$txId');
+    return null;
+  }
+  try {
+    await FirebaseDatabase.instance.ref('slcoin_tx/$fromUid/$txId').set({
+      'type': 'transfer',
+      'amount': -amount,
+      'to': toUid,
+      'at': nowMs,
+    });
+  } catch (_) {}
+  return txId;
+}
+
+/// Отмена ещё не полученного перевода (если сообщение не отправилось).
+Future<bool> cancelScoinTransferPending({
+  required String fromUid,
+  required String toUid,
+  required String txId,
+  required int amount,
+}) async {
+  if (txId.isEmpty || amount <= 0) return false;
+  final ref = FirebaseDatabase.instance
+      .ref('gift_offers/$toUid/$txId/$fromUid');
+  try {
+    final tx = await ref.runTransaction((raw) {
+      if (raw is! Map) return Transaction.abort();
+      return Transaction.success(null);
+    }, applyLocally: false);
+    if (!tx.committed) return false;
+    await SCoin.claimCredit(fromUid, amount, 'transfer_cancel_$txId');
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Забирает входящие переводы SCoin (чеки) и начисляет их на баланс.
+/// Возвращает сумму успешно полученных переводов.
+Future<int> claimIncomingTransfers(String uid) async {
+  var total = 0;
+  try {
+    final snap =
+        await FirebaseDatabase.instance.ref('gift_offers/$uid').get();
+    if (!snap.exists || snap.value is! Map) return 0;
+    final root = Map<String, dynamic>.from(snap.value as Map);
+    for (final entry in root.entries) {
+      final txKey = entry.key;
+      if (entry.value is! Map) continue;
+      final offers = Map<String, dynamic>.from(entry.value as Map);
+      for (final oe in offers.entries) {
+        final fromUid = oe.key;
+        if (oe.value is! Map) continue;
+        final rec = Map<String, dynamic>.from(oe.value as Map);
+        if ((rec['kind'] ?? '').toString() != 'scoin_transfer') continue;
+        if ((rec['from_id'] ?? '').toString() != fromUid) continue;
+        final amount = _giftInt(rec['amount'], 0);
+        if (amount <= 0 || amount > SCoin._maxBalance) continue;
+        final ref = FirebaseDatabase.instance
+            .ref('gift_offers/$uid/$txKey/$fromUid');
+        try {
+          final tx = await ref.runTransaction((raw) {
+            if (raw is! Map) return Transaction.abort();
+            return Transaction.success(null);
+          }, applyLocally: false);
+          if (!tx.committed) continue;
+        } catch (_) {
+          continue;
+        }
+        final res = await SCoin.claimCredit(uid, amount, 'transfer_$txKey');
+        if (res >= 0) {
+          total += amount;
+        } else if (res != -2) {
+          try {
+            await ref.set(rec);
+          } catch (_) {}
+        }
+      }
+    }
+  } catch (_) {}
+  return total;
 }
 
 Future<Profile> ensureWebProfile(User user) async {
   final ref = profilesRef().child(user.uid);
   try {
-    final snap = await ref.get();
+    final snap =
+        await ref.get().timeout(const Duration(seconds: 8));
     if (snap.exists && snap.value is Map) {
       // выдать стартовые 10 SCoin при первом входе
       try {
@@ -2704,12 +4120,15 @@ Future<Profile> ensureWebProfile(User user) async {
     'color': '#4C7CF3',
     'avatar_url': user.photoURL,
     'bio': '',
+    'slcoin': 10,
     'scoin': 10,
     'scoin_granted': true,
+    'scoin_updated': DateTime.now().millisecondsSinceEpoch,
+    'slcoin_updated': DateTime.now().millisecondsSinceEpoch,
     'created_at': DateTime.now().toIso8601String(),
   };
   try {
-    await ref.set(data);
+    await ref.set(data).timeout(const Duration(seconds: 8));
   } catch (_) {}
   return Profile.fromMap(user.uid, data);
 }
@@ -2976,16 +4395,19 @@ Future<String> slTouchUserSession(String uid, {bool announceLogin = false}) asyn
   if (uid.isEmpty) return '';
   try {
     try {
-      await slPruneOldSessions(uid);
+      await slPruneOldSessions(uid)
+          .timeout(const Duration(seconds: 6));
     } catch (_) {}
     final id = await slLocalDeviceId();
     final ref = FirebaseDatabase.instance.ref('user_sessions/$uid/$id');
-    await ref.update({
-      'last_active': DateTime.now().millisecondsSinceEpoch,
-      'device': 'Android / SLine App',
-      'platform': 'android',
-      'updated_at': DateTime.now().toIso8601String(),
-    });
+    await ref
+        .update({
+          'last_active': DateTime.now().millisecondsSinceEpoch,
+          'device': 'Android / SLine App',
+          'platform': 'android',
+          'updated_at': DateTime.now().toIso8601String(),
+        })
+        .timeout(const Duration(seconds: 6));
     if (announceLogin) {
       await slPublishSecurityAlert(
         uid: uid,
@@ -3201,6 +4623,11 @@ Future<void> ensureSLineSystemChat(String uid) async {
 }
 
 
+// ─── Коды входа ──────────────────────────────────────────────
+/// Криптографически случайный 6-значный код (не Date.now()).
+String generateLoginCode() =>
+    (100000 + math.Random.secure().nextInt(900000)).toString();
+
 // ─── Резервные коды (recovery) ───────────────────────────────
 List<String> generateRecoveryCodes({int count = 8}) {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -3312,26 +4739,8 @@ Future<void> sendSLineSystemMessage(String toUid, String text) async {
       'receiver_id': kSLineSystemUid,
     });
   }
-  // 3) tables/messages — для веб/инбокса
-  try {
-    final mid = 'sl_${ms}_${toUid.hashCode.abs()}';
-    await FirebaseDatabase.instance.ref('tables/messages/$mid').set({
-      ...base,
-      'id': mid,
-      'sender_id': ok ? kSLineSystemUid : toUid,
-      'receiver_id': ok ? toUid : kSLineSystemUid,
-    });
-  } catch (_) {
-    try {
-      final mid = 'sl2_${ms}_${toUid.hashCode.abs()}';
-      await FirebaseDatabase.instance.ref('tables/messages/$mid').set({
-        ...base,
-        'id': mid,
-        'sender_id': toUid,
-        'receiver_id': kSLineSystemUid,
-      });
-    } catch (_) {}
-  }
+  // 3) tables/messages больше не используется: глобальный инбокс закрыт,
+  // discovery идёт через user_chat_index.
   // Индекс как map (не boolean) — иначе update ломается
   try {
     await FirebaseDatabase.instance.ref('user_chat_index/$toUid/$key').set({
@@ -3549,6 +4958,14 @@ String permissionHelp(Object e) {
   return s;
 }
 
+/// Текст ошибки без служебного префикса «Exception: ».
+String slErrorText(Object e) {
+  var s = e.toString();
+  const p = 'Exception: ';
+  if (s.startsWith(p)) s = s.substring(p.length);
+  return s;
+}
+
 bool _isPermError(Object e) {
   final s = e.toString();
   return s.contains('permission-denied') ||
@@ -3556,7 +4973,365 @@ bool _isPermError(Object e) {
       s.contains('PERMISSION_DENIED');
 }
 
+/// Активация нового аккаунта: пишет `verified_users/$uid = true` только при
+/// доверенном сигнале, который нельзя подделать с клиента:
+///  1) Firebase `email_verified` (пользователь перешёл по ссылке из письма);
+///  2) `telegram_links/$uid/linked == true` (пишет только Worker после
+///     подтверждения номера в Telegram).
+/// Правила RTDB разрешают self-write только в этих случаях и только при
+/// наличии профиля. Повторный вызов безопасен (idempotent).
+Future<bool> ensureAccountActivated([String? uid]) async {
+  try {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return false;
+    if (uid != null && uid != user.uid) return false;
+    final id = user.uid;
+    final flag = await FirebaseDatabase.instance
+        .ref('verified_users/$id')
+        .get()
+        .timeout(const Duration(seconds: 6));
+    if (flag.exists && flag.value == true) return true;
+    var trusted = user.emailVerified;
+    if (!trusted) {
+      try {
+        await user.reload().timeout(const Duration(seconds: 8));
+      } catch (_) {}
+      trusted = FirebaseAuth.instance.currentUser?.emailVerified == true;
+    }
+    if (!trusted) {
+      try {
+        final tl = await FirebaseDatabase.instance
+            .ref('telegram_links/$id/linked')
+            .get()
+            .timeout(const Duration(seconds: 6));
+        final v = tl.value;
+        trusted = tl.exists &&
+            (v == true ||
+                v == 1 ||
+                v?.toString().toLowerCase() == 'true' ||
+                v?.toString() == '1');
+      } catch (_) {}
+    }
+    if (!trusted) return false;
+    try {
+      await FirebaseAuth.instance.currentUser
+          ?.getIdToken(true)
+          .timeout(const Duration(seconds: 8));
+    } catch (_) {}
+    await FirebaseDatabase.instance
+        .ref('verified_users/$id')
+        .set(true)
+        .timeout(const Duration(seconds: 8));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Диалог подтверждения email для активации нового аккаунта.
+class SLineEmailVerifyDialog extends StatefulWidget {
+  final String uid;
+  final String email;
+  const SLineEmailVerifyDialog({
+    super.key,
+    required this.uid,
+    required this.email,
+  });
+  @override
+  State<SLineEmailVerifyDialog> createState() => _SLineEmailVerifyDialogState();
+}
+
+class _SLineEmailVerifyDialogState extends State<SLineEmailVerifyDialog> {
+  bool _busy = false;
+  bool _resent = false;
+  String? _hint;
+
+  Future<void> _resend() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _hint = null;
+    });
+    try {
+      final u = FirebaseAuth.instance.currentUser;
+      if (u == null || u.uid != widget.uid) {
+        if (mounted) setState(() => _hint = 'Сессия не найдена. Перезайдите в аккаунт.');
+        return;
+      }
+      await u.sendEmailVerification().timeout(const Duration(seconds: 12));
+      if (mounted) setState(() => _resent = true);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _hint = 'Не удалось отправить письмо. Попробуйте чуть позже.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _check() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _hint = null;
+    });
+    try {
+      final ok = await ensureAccountActivated(widget.uid);
+      if (ok) {
+        if (mounted) Navigator.of(context).pop(true);
+        return;
+      }
+      if (mounted) {
+        setState(() => _hint =
+            'Email пока не подтверждён. Перейдите по ссылке из письма и нажмите «Я подтвердил» ещё раз.');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Row(
+        children: [
+          Icon(Icons.mark_email_read_outlined, color: Color(0xFF2AABEE)),
+          SizedBox(width: 10),
+          Expanded(child: Text('Подтвердите email')),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Аккаунт создан. Мы отправили письмо со ссылкой на ${widget.email}. '
+              'Перейдите по ссылке, чтобы активировать чаты, поиск людей, стикеры и подарки.',
+              style: const TextStyle(fontSize: 13.5, height: 1.4),
+            ),
+            if (_resent) ...[
+              const SizedBox(height: 10),
+              const Text(
+                'Письмо отправлено ещё раз. Проверьте «Спам», если его нет во «Входящих».',
+                style: TextStyle(fontSize: 12, color: Colors.green),
+              ),
+            ],
+            if (_hint != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _hint!,
+                style: const TextStyle(fontSize: 12, color: Colors.redAccent),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _busy ? null : () => Navigator.of(context).pop(false),
+          child: const Text('Позже'),
+        ),
+        TextButton(
+          onPressed: _busy ? null : _resend,
+          child: const Text('Отправить ещё раз'),
+        ),
+        FilledButton(
+          onPressed: _busy ? null : _check,
+          child: _busy
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Я подтвердил'),
+        ),
+      ],
+    );
+  }
+}
+
 // ── login ───────────────────────────────────────────────────
+/// Подтверждение регистрации в Telegram: привязка номера через @SLineCodesBot.
+/// Окно не блокирует вход: аккаунт уже создан, код входа при регистрации не нужен.
+class SLineTelegramConfirmDialog extends StatefulWidget {
+  final String uid;
+  final String phone;
+  const SLineTelegramConfirmDialog({
+    super.key,
+    required this.uid,
+    required this.phone,
+  });
+  @override
+  State<SLineTelegramConfirmDialog> createState() =>
+      _SLineTelegramConfirmDialogState();
+}
+
+class _SLineTelegramConfirmDialogState extends State<SLineTelegramConfirmDialog> {
+  Timer? _poll;
+  bool _busy = false;
+  bool checking = false;
+  bool linked = false;
+  String? hint;
+
+  @override
+  void initState() {
+    super.initState();
+    _poll = Timer.periodic(
+      const Duration(seconds: 3),
+      (_) => _check(silent: true),
+    );
+    _check(silent: true);
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _check({bool silent = false}) async {
+    if (_busy || linked) return;
+    _busy = true;
+    if (!silent) {
+      setState(() {
+        checking = true;
+        hint = null;
+      });
+    }
+    try {
+      final u = FirebaseAuth.instance.currentUser;
+      if (u == null || u.uid != widget.uid) {
+        if (!silent && mounted) {
+          setState(() => hint = 'Сессия не найдена. Перезайдите в аккаунт.');
+        }
+        return;
+      }
+      // Бот пишет привязку в Firebase RTDB (service account). Читаем напрямую:
+      // workers.dev в некоторых сетях недоступен без VPN.
+      final snap = await FirebaseDatabase.instance
+          .ref('telegram_links/${widget.uid}/linked')
+          .get()
+          .timeout(const Duration(seconds: 12));
+      final v = snap.value;
+      final isLinked = snap.exists &&
+          (v == true ||
+              v == 1 ||
+              v?.toString().toLowerCase() == 'true' ||
+              v?.toString() == '1');
+      if (isLinked) {
+        // Привязка Telegram — доверенный сигнал: активируем аккаунт до выхода.
+        try {
+          await ensureAccountActivated(widget.uid);
+        } catch (_) {}
+        if (!mounted) return;
+        setState(() {
+          linked = true;
+          checking = false;
+          hint = null;
+        });
+        await Future.delayed(const Duration(milliseconds: 800));
+        if (mounted) Navigator.of(context).pop(true);
+        return;
+      }
+      if (!silent && mounted) {
+        setState(() => hint =
+            'Номер пока не привязан. Отправьте свой контакт боту и нажмите «Проверить».');
+      }
+    } catch (_) {
+      if (!silent && mounted) {
+        setState(() => hint = 'Не удалось проверить. Проверьте интернет.');
+      }
+    } finally {
+      _busy = false;
+      if (mounted && !silent) setState(() => checking = false);
+    }
+  }
+
+  Future<void> _openBot() async {
+    try {
+      final ok = await launchUrl(
+        Uri.parse(slineTelegramBotLink(widget.uid)),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!ok && mounted) {
+        setState(() => hint = 'Не удалось открыть Telegram.');
+      }
+    } catch (_) {
+      if (mounted) setState(() => hint = 'Не удалось открыть Telegram.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Row(
+        children: [
+          Icon(Icons.verified_user_outlined, color: Color(0xFF2AABEE)),
+          SizedBox(width: 10),
+          Expanded(child: Text('Подтвердите номер в Telegram')),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (linked) ...[
+              const Icon(Icons.check_circle, color: Color(0xFF22C55E), size: 54),
+              const SizedBox(height: 12),
+              const Text(
+                'Номер подтверждён. Регистрация завершена — можно пользоваться SLine.',
+                textAlign: TextAlign.center,
+              ),
+            ] else ...[
+              Text(
+                'Аккаунт SLine создан. Чтобы подтвердить номер ${widget.phone} и получать коды входа в Telegram, откройте @SLineCodesBot и нажмите «Отправить мой номер».',
+                style: const TextStyle(fontSize: 13.5, height: 1.4),
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Подтверждение входа в приложение не требуется.',
+                style: TextStyle(fontSize: 12, color: Colors.black54),
+              ),
+              if (hint != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  hint!,
+                  style: const TextStyle(fontSize: 12, color: Colors.redAccent),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+      actions: linked
+          ? null
+          : [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: const Text('Позже'),
+              ),
+              TextButton(
+                onPressed: checking ? null : () => _check(),
+                child: checking
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Проверить'),
+              ),
+              FilledButton.icon(
+                onPressed: _openBot,
+                icon: const Icon(Icons.send, size: 18),
+                label: const Text('Открыть Telegram'),
+              ),
+            ],
+    );
+  }
+}
+
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
   @override
@@ -3723,12 +5498,17 @@ class _LoginScreenState extends State<LoginScreen>
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: const Color(0xFF1C1C1E),
-      shape: const RoundedRectangleBorder(
+      backgroundColor: themeCtrl.panel,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+        side: BorderSide(color: themeCtrl.line, width: 0.5),
       ),
       builder: (ctx) {
         return StatefulBuilder(builder: (ctx, setS) {
+          final sheetText = themeCtrl.text;
+          final sheetMuted = themeCtrl.muted;
+          final sheetLine =
+              themeCtrl.light ? Colors.black26 : Colors.white24;
           final f = q.text.trim().toLowerCase();
           final list = _countries.where((c) {
             if (f.isEmpty) return true;
@@ -3738,17 +5518,17 @@ class _LoginScreenState extends State<LoginScreen>
             height: MediaQuery.of(ctx).size.height * 0.7,
             child: Column(children: [
               const SizedBox(height: 10),
-              Container(width: 40, height: 4, decoration: BoxDecoration(color: Colors.white24, borderRadius: BorderRadius.circular(2))),
+              Container(width: 40, height: 4, decoration: BoxDecoration(color: sheetLine, borderRadius: BorderRadius.circular(2))),
               Padding(
                 padding: const EdgeInsets.all(12),
                 child: TextField(
                   controller: q,
                   onChanged: (_) => setS(() {}),
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(
+                  style: TextStyle(color: sheetText),
+                  decoration: InputDecoration(
                     hintText: 'Страна или код',
-                    hintStyle: TextStyle(color: Colors.white54),
-                    prefixIcon: Icon(Icons.search, color: Colors.white54),
+                    hintStyle: TextStyle(color: sheetMuted),
+                    prefixIcon: Icon(Icons.search, color: sheetMuted),
                   ),
                 ),
               ),
@@ -3758,8 +5538,8 @@ class _LoginScreenState extends State<LoginScreen>
                   itemBuilder: (_, i) {
                     final c = list[i];
                     return ListTile(
-                      title: Text('${c['flag']} ${c['label']}', style: const TextStyle(color: Colors.white)),
-                      trailing: Text(c['code']!, style: const TextStyle(color: Colors.white70)),
+                      title: Text('${c['flag']} ${c['label']}', style: TextStyle(color: sheetText)),
+                      trailing: Text(c['code']!, style: TextStyle(color: sheetMuted)),
                       onTap: () {
                         setState(() {
                           _ccCode = c['code']!;
@@ -3904,129 +5684,13 @@ class _LoginScreenState extends State<LoginScreen>
   }
 
 
-  /// Диалог: код из чата SLine (не из почты)
-  Future<String?> _askSLineCode({String? hint}) async {
-    final c = TextEditingController();
-    final code = await showDialog<String>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) {
-        return AlertDialog(
-          title: const Text('Подтверждение входа'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                hint ??
-                    'Вам придёт код в SLine, введите его здесь для подтверждения личности.',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  height: 1.4,
-                  color: Colors.black.withValues(alpha: 0.55),
-                ),
-              ),
-              const SizedBox(height: 14),
-              TextField(
-                controller: c,
-                keyboardType: TextInputType.text,
-                maxLength: 12,
-                autofocus: true,
-                textAlign: TextAlign.center,
-                textCapitalization: TextCapitalization.characters,
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 2,
-                ),
-                decoration: const InputDecoration(
-                  labelText: 'Код из SLine или резервный',
-                  hintText: '123456 или AB12-CD34',
-                  counterText: '',
-                  border: OutlineInputBorder(),
-                ),
-                onSubmitted: (v) => Navigator.pop(ctx, v.trim()),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Нет доступа к SLine? Введите резервный код (Настройки → Резервные коды).',
-                style: TextStyle(fontSize: 12, color: Colors.black.withValues(alpha: 0.45)),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, null),
-              child: const Text('Отмена'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, c.text.trim()),
-              child: const Text('Подтвердить'),
-            ),
-          ],
-        );
-      },
-    );
-    c.dispose();
-    return code;
-  }
-
-  /// Запросить код в SLine-чат целевого аккаунта (как на вебе)
-  Future<void> _requestSLineLoginCode(String login) async {
-    final code =
-        (100000 + (DateTime.now().millisecondsSinceEpoch % 900000)).toString();
-    String? uid;
-    try {
-      // поиск профиля по email / username / phone
-      final q = login.trim().toLowerCase().replaceAll('@', '');
-      final dig = q.replaceAll(RegExp(r'[^\d]'), '');
-      final snap = await profilesRef().limitToFirst(500).get();
-      if (snap.exists && snap.value is Map) {
-        for (final e in (snap.value as Map).entries) {
-          if (e.value is! Map) continue;
-          final m = Map<String, dynamic>.from(e.value as Map);
-          final un = (m['username'] ?? '').toString().toLowerCase();
-          final em = (m['email'] ?? '').toString().toLowerCase();
-          final ph = (m['phone'] ?? '').toString().replaceAll(RegExp(r'[^\d]'), '');
-          if (un == q ||
-              em == q ||
-              (dig.length >= 8 && ph.contains(dig))) {
-            uid = e.key.toString();
-            break;
-          }
-        }
-      }
-    } catch (_) {}
-    try {
-      await FirebaseDatabase.instance.ref('device_link/$code').set({
-        'login': login.toLowerCase(),
-        'uid': uid,
-        'created': DateTime.now().millisecondsSinceEpoch,
-        'status': 'pending',
-        'code': code,
-        'for_sline': true,
-      });
-      if (uid != null) {
-        await FirebaseDatabase.instance
-            .ref('pending_login_codes/$uid/$code')
-            .set({
-          'code': code,
-          'login': login.toLowerCase(),
-          'created': DateTime.now().millisecondsSinceEpoch,
-          'expires': DateTime.now()
-              .add(const Duration(minutes: 5))
-              .millisecondsSinceEpoch,
-        });
-        await sendSLineSystemMessage(uid, formatSLineLoginCodeMessage(code));
-      }
-    } catch (_) {}
-  }
-
   Future<void> submit() async {
     setState(() {
       loading = true;
       error = null;
     });
+    // true — не отпускать LoginScreen, если аккаунт создан, а профиль нет
+    var keepLoginOpen = false;
     try {
       // Неверные дата/время на телефоне ломают Firebase Auth
       final now = DateTime.now();
@@ -4087,12 +5751,32 @@ class _LoginScreenState extends State<LoginScreen>
             SLineAuthLock.holdLogin.value = false;
             throw Exception('Неверный логин или пароль');
           }
-          // Сохранить в список аккаунтов для переключения
+          // Сначала решаем, нужен ли код, и СРАЗУ отпускаем LoginScreen.
+          // Вход по номеру: всегда код (Telegram / SLine / PIN / ключ).
+          final phoneLogin =
+              phoneC.text.trim().isNotEmpty && emailC.text.trim().isEmpty;
+          final needCode = SLineAuthLock.skipAuthConfirmations
+              ? false
+              : phoneLogin || await slNeedSLineCode(u.uid);
+          if (needCode) {
+            SLineAuthLock.pendingCode.value = true;
+            SLineAuthLock.holdLogin.value = false; // → SLineCodeGate
+            unawaited(slSetAwaitingLoginCode(u.uid, true));
+          } else {
+            SLineAuthLock.pendingCode.value = false;
+            SLineAuthLock.holdLogin.value = false; // → MainShell (чаты)
+            // Сбрасываем старый флаг «ждём код», иначе он всплывёт
+            // при следующем запуске/входе.
+            unawaited(slSetAwaitingLoginCode(u.uid, false));
+          }
+          // Дальше — фоновая подготовка. Она больше не задерживает переход
+          // в список чатов: AuthGate уже показал MainShell.
           try {
             final loginUsed = (u.email ?? candidates.first).toString();
             String label = loginUsed;
             try {
-              final pr = await loadProfile(u.uid);
+              final pr = await loadProfile(u.uid)
+                  .timeout(const Duration(seconds: 8));
               if (pr != null) {
                 label = pr.username.isNotEmpty
                     ? '@${pr.username}'
@@ -4106,25 +5790,19 @@ class _LoginScreenState extends State<LoginScreen>
               label: label,
             );
           } catch (_) {}
-          // Сначала решаем, нужен ли код — только потом снимаем hold
-          // Вход по номеру: всегда код (Telegram / SLine / PIN / ключ)
-          final phoneLogin = phoneC.text.trim().isNotEmpty && emailC.text.trim().isEmpty;
-          final needCode = phoneLogin || await slNeedSLineCode(u.uid);
+          try {
+            await ensureAccountActivated(u.uid);
+          } catch (_) {}
           try {
             await slTouchUserSession(u.uid, announceLogin: false);
           } catch (_) {}
           try {
             await ensureWebProfile(u);
           } catch (_) {}
-          if (needCode) {
-            await slSetAwaitingLoginCode(u.uid, true);
-            SLineAuthLock.holdLogin.value = false; // → SLineCodeGate
-          } else {
+          if (!needCode) {
             try {
               await ensureSLineSystemChat(u.uid);
             } catch (_) {}
-            SLineAuthLock.pendingCode.value = false;
-            SLineAuthLock.holdLogin.value = false; // → MainShell
           }
         } catch (e) {
           SLineAuthLock.holdLogin.value = false;
@@ -4132,6 +5810,9 @@ class _LoginScreenState extends State<LoginScreen>
           rethrow;
         }
       } else {
+        // Пока создаётся аккаунт, AuthGate не должен показывать чаты.
+        SLineAuthLock.holdLogin.value = true;
+        SLineAuthLock.pendingCode.value = false;
         if (!acceptedTerms) {
           setState(() =>
               error = 'Примите Пользовательское соглашение и Политику конфиденциальности');
@@ -4194,8 +5875,6 @@ class _LoginScreenState extends State<LoginScreen>
             .createUserWithEmailAndPassword(email: loginEmail, password: pass);
         final newUser = FirebaseAuth.instance.currentUser;
         if (newUser != null) {
-          await slTouchUserSession(newUser.uid);
-          await ensureSLineSystemChat(newUser.uid);
           // Код на email при регистрации по почте
           try {
             String? realMail;
@@ -4208,10 +5887,8 @@ class _LoginScreenState extends State<LoginScreen>
                 !isSyntheticPhoneEmail(loginEmail)) {
               realMail = loginEmail.trim().toLowerCase();
             }
-            if (realMail != null) {
-              final regCode = (100000 +
-                      (DateTime.now().millisecondsSinceEpoch % 900000))
-                  .toString();
+            if (realMail != null && !SLineAuthLock.skipAuthConfirmations) {
+              final regCode = generateLoginCode();
               try {
                 await FirebaseDatabase.instance
                     .ref('email_bind_codes/${newUser.uid}')
@@ -4297,58 +5974,16 @@ class _LoginScreenState extends State<LoginScreen>
               }
             }
           } catch (_) {}
+          // Резервные коды сохраняем в фоне и НЕ показываем блокирующий
+          // диалог: после регистрации сразу открываем чаты.
           try {
             final codes = generateRecoveryCodes();
-            await saveRecoveryCodes(newUser.uid, codes);
-            SLineAuthLock.holdLogin.value = true;
-            if (mounted) {
-              await showDialog(
-                context: context,
-                barrierDismissible: false,
-                builder: (ctx) => AlertDialog(
-                  title: const Text('Резервные коды'),
-                  content: SingleChildScrollView(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const Text(
-                          'Сохраните эти коды. Если потеряете устройство, ими можно войти без кода из чата SLine. Каждый код — одноразовый.',
-                          style: TextStyle(fontSize: 13),
-                        ),
-                        const SizedBox(height: 12),
-                        ...codes.map((c) => Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 3),
-                              child: SelectableText(
-                                c,
-                                style: const TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 1.2,
-                                ),
-                              ),
-                            )),
-                      ],
-                    ),
-                  ),
-                  actions: [
-                    FilledButton(
-                      onPressed: () => Navigator.pop(ctx),
-                      child: const Text('Я сохранил коды'),
-                    ),
-                  ],
-                ),
-              );
-            }
-            // Регистрация по номеру — код из Telegram/SLine обязателен
-            if (phoneC.text.trim().isNotEmpty) {
-              await slSetAwaitingLoginCode(newUser.uid, true);
-            }
-            SLineAuthLock.holdLogin.value = false;
-          } catch (_) {
-            SLineAuthLock.holdLogin.value = false;
-          }
+            unawaited(() async {
+              try {
+                await saveRecoveryCodes(newUser.uid, codes);
+              } catch (_) {}
+            }());
+          } catch (_) {}
           try {
             await SLineAccounts.upsert(
               uid: newUser.uid,
@@ -4358,7 +5993,11 @@ class _LoginScreenState extends State<LoginScreen>
             );
           } catch (_) {}
         }
-        await cred.user!.updateDisplayName(name);
+        unawaited(() async {
+          try {
+            await cred.user!.updateDisplayName(name);
+          } catch (_) {}
+        }());
         final colors = [
           '#4C7CF3',
           '#6D5DF6',
@@ -4385,12 +6024,105 @@ class _LoginScreenState extends State<LoginScreen>
             'created_at': DateTime.now().toIso8601String(),
           });
         } catch (e) {
-          setState(() => error = permissionHelp(e));
+          // Профиль не записался — не оставляем «полуаккаунт» и не
+          // открываем чаты: удаляем только что созданный auth-аккаунт
+          // (или хотя бы выходим), чтобы регистрацию можно было
+          // повторить и увидеть причину.
+          keepLoginOpen = true;
+          try {
+            final u = cred.user;
+            if (u != null) {
+              await u.delete().timeout(const Duration(seconds: 8));
+            }
+          } catch (_) {
+            try {
+              await FirebaseAuth.instance
+                  .signOut()
+                  .timeout(const Duration(seconds: 8));
+            } catch (_) {}
+          }
+          if (mounted) {
+            final msg = permissionHelp(e);
+            setState(() => error = msg.isEmpty
+                ? 'Не удалось сохранить профиль. Проверьте интернет и попробуйте снова.'
+                : msg);
+          }
           return;
         }
-        // Служебный чат SLine
+        // Профиль создан.
+        final uid = cred.user!.uid;
+        // Активация нового аккаунта (verified_users) — только по доверенному
+        // подтверждению: ссылка из письма Firebase или привязка Telegram (Worker).
+        var activated = false;
         try {
-          final uid = cred.user!.uid;
+          activated = await ensureAccountActivated(uid);
+        } catch (_) {}
+        final regEmail =
+            (FirebaseAuth.instance.currentUser?.email ?? '').trim();
+        final isEmailAccount = regEmail.isNotEmpty &&
+            regEmail.contains('@') &&
+            !isSyntheticPhoneEmail(regEmail);
+        final needEmailVerify = !activated && isEmailAccount;
+        // Telegram-подтверждение номера (не подтверждение входа) — нужно для
+        // телефонных аккаунтов: это доверенный сигнал активации.
+        final needTelegramConfirm =
+            !activated && canonPhone.isNotEmpty && !isEmailAccount;
+        if (needEmailVerify) {
+          try {
+            await FirebaseAuth.instance.currentUser
+                ?.sendEmailVerification()
+                .timeout(const Duration(seconds: 12));
+          } catch (_) {}
+          if (mounted) {
+            try {
+              final verified = await showDialog<bool>(
+                context: context,
+                barrierDismissible: false,
+                builder: (_) => SLineEmailVerifyDialog(
+                  uid: uid,
+                  email: regEmail,
+                ),
+              );
+              if (verified == true) activated = true;
+            } catch (_) {}
+          }
+        }
+        if (needTelegramConfirm && mounted) {
+          try {
+            final linked = await showDialog<bool>(
+              context: context,
+              barrierDismissible: false,
+              builder: (_) => SLineTelegramConfirmDialog(
+                uid: uid,
+                phone: '+$canonPhone',
+              ),
+            );
+            if (linked == true) {
+              try {
+                await ensureAccountActivated(uid);
+              } catch (_) {}
+              try {
+                await profilesRef().child(uid).update({
+                  'phone_verified': true,
+                  'telegram_linked': true,
+                  'registration_confirmed': true,
+                  'registration_confirmed_at':
+                      DateTime.now().millisecondsSinceEpoch,
+                });
+              } catch (_) {}
+              try {
+                await FirebaseDatabase.instance
+                    .ref('sessions/$uid/registration_confirmed')
+                    .set(true);
+              } catch (_) {}
+            }
+          } catch (_) {}
+        }
+        // Отпускаем LoginScreen → MainShell.
+        SLineAuthLock.pendingCode.value = false;
+        SLineAuthLock.holdLogin.value = false; // → MainShell
+        // Служебный чат SLine (после активации, чтобы запись прошла)
+        try {
           await ensureSLineSystemChat(uid);
           await sendSLineSystemMessage(
             uid,
@@ -4422,6 +6154,11 @@ class _LoginScreenState extends State<LoginScreen>
     } catch (e) {
       setState(() => error = permissionHelp(e));
     } finally {
+      // Регистрация больше не держит LoginScreen ради кода входа,
+      // кроме случая, когда auth-аккаунт создан, а профиль — нет.
+      if (!keepLoginOpen) {
+        SLineAuthLock.holdLogin.value = false;
+      }
       if (mounted) setState(() => loading = false);
     }
   }
@@ -4435,7 +6172,7 @@ class _LoginScreenState extends State<LoginScreen>
     return InputDecoration(
       labelText: label,
       prefixText: prefix,
-      prefixIcon: Icon(icon, size: 20, color: const Color(0xFF2563EB)),
+      prefixIcon: Icon(icon, size: 20, color: SLineColors.accentA),
       suffixIcon: suffix,
       filled: true,
       fillColor: const Color(0xFFF1F5F9),
@@ -4451,7 +6188,7 @@ class _LoginScreenState extends State<LoginScreen>
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(16),
-        borderSide: const BorderSide(color: Color(0xFF2563EB), width: 1.6),
+        borderSide: const BorderSide(color: SLineColors.accentA, width: 1.6),
       ),
       labelStyle: TextStyle(
           color: Colors.black.withValues(alpha: 0.42), fontSize: 14),
@@ -4473,10 +6210,10 @@ class _LoginScreenState extends State<LoginScreen>
                   begin: Alignment.topLeft,
                   end: Alignment.bottomRight,
                   colors: [
-                    Color(0xFF1E3A8A),
-                    Color(0xFF1D4ED8),
-                    Color(0xFF2563EB),
-                    Color(0xFF3B82F6),
+                    SLineColors.accentB,
+                    Color(0xFF1E88E5),
+                    SLineColors.accentA,
+                    Color(0xFF1976D2),
                   ],
                 ),
               ),
@@ -4683,7 +6420,7 @@ class _LoginScreenState extends State<LoginScreen>
                                             child: Container(
                                               height: 2,
                                               color: regStep > 0
-                                                  ? const Color(0xFF2563EB)
+                                                  ? SLineColors.accentA
                                                   : Colors.black12,
                                             ),
                                           ),
@@ -4703,7 +6440,7 @@ class _LoginScreenState extends State<LoginScreen>
                                               fontSize: 11,
                                               fontWeight: FontWeight.w600,
                                               color: regStep == 0
-                                                  ? const Color(0xFF2563EB)
+                                                  ? SLineColors.accentA
                                                   : Colors.black38,
                                             ),
                                           ),
@@ -4713,7 +6450,7 @@ class _LoginScreenState extends State<LoginScreen>
                                               fontSize: 11,
                                               fontWeight: FontWeight.w600,
                                               color: regStep == 1
-                                                  ? const Color(0xFF2563EB)
+                                                  ? SLineColors.accentA
                                                   : Colors.black38,
                                             ),
                                           ),
@@ -4792,13 +6529,13 @@ class _LoginScreenState extends State<LoginScreen>
                                                               child: Container(
                                                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
                                                                 decoration: BoxDecoration(
-                                                                  borderRadius: BorderRadius.circular(14),
-                                                                  border: Border.all(color: Colors.white24),
-                                                                  color: Colors.white.withOpacity(0.06),
+                                                                  borderRadius: BorderRadius.circular(16),
+                                                                  border: Border.all(color: Colors.black.withValues(alpha: 0.05)),
+                                                                  color: SLineColors.lInput,
                                                                 ),
                                                                 child: Text(
                                                                   '$_ccFlag $_ccCode',
-                                                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                                                                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: Colors.black87),
                                                                 ),
                                                               ),
                                                             ),
@@ -4951,7 +6688,7 @@ class _LoginScreenState extends State<LoginScreen>
                                             child: Checkbox(
                                               value: acceptedTerms,
                                               activeColor:
-                                                  const Color(0xFF2563EB),
+                                                  SLineColors.accentA,
                                               materialTapTargetSize:
                                                   MaterialTapTargetSize
                                                       .shrinkWrap,
@@ -4988,7 +6725,7 @@ class _LoginScreenState extends State<LoginScreen>
                                                     style: TextStyle(
                                                       fontSize: 12.5,
                                                       height: 1.35,
-                                                      color: Color(0xFF2563EB),
+                                                      color: SLineColors.accentA,
                                                       fontWeight:
                                                           FontWeight.w600,
                                                       decoration: TextDecoration
@@ -5014,7 +6751,7 @@ class _LoginScreenState extends State<LoginScreen>
                                                     style: TextStyle(
                                                       fontSize: 12.5,
                                                       height: 1.35,
-                                                      color: Color(0xFF2563EB),
+                                                      color: SLineColors.accentA,
                                                       fontWeight:
                                                           FontWeight.w600,
                                                       decoration: TextDecoration
@@ -5051,15 +6788,15 @@ class _LoginScreenState extends State<LoginScreen>
                                           decoration: BoxDecoration(
                                             borderRadius:
                                                 BorderRadius.circular(16),
-                                            gradient: const LinearGradient(
+                                            gradient: LinearGradient(
                                               colors: [
-                                                Color(0xFF3B82F6),
-                                                Color(0xFF2563EB),
+                                                SLineColors.accentB,
+                                                SLineColors.accentA,
                                               ],
                                             ),
                                             boxShadow: [
                                               BoxShadow(
-                                                color: const Color(0xFF2563EB)
+                                                color: SLineColors.accentA
                                                     .withValues(alpha: 0.4),
                                                 blurRadius: 16,
                                                 offset: const Offset(0, 8),
@@ -5360,12 +7097,12 @@ class _AuthTab extends StatelessWidget {
         curve: Curves.easeOutCubic,
         padding: const EdgeInsets.symmetric(vertical: 11),
         decoration: BoxDecoration(
-          color: active ? const Color(0xFF2563EB) : Colors.transparent,
+          color: active ? SLineColors.accentA : Colors.transparent,
           borderRadius: BorderRadius.circular(12),
           boxShadow: active
               ? [
                   BoxShadow(
-                    color: const Color(0xFF2563EB).withValues(alpha: 0.28),
+                    color: SLineColors.accentA.withValues(alpha: 0.28),
                     blurRadius: 12,
                     offset: const Offset(0, 4),
                   ),
@@ -5402,7 +7139,7 @@ class _RegDot extends StatelessWidget {
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: active || done
-            ? const Color(0xFF2563EB)
+            ? SLineColors.accentA
             : Colors.black.withValues(alpha: 0.12),
       ),
     );
@@ -5427,7 +7164,7 @@ class _SLineLogoMark extends StatelessWidget {
           colors: [
             Color(0xFF60A5FA),
             Color(0xFF3B82F6),
-            Color(0xFF2563EB),
+            SLineColors.accentA,
           ],
         ),
       ),
@@ -5663,31 +7400,86 @@ class MainShell extends StatefulWidget {
   State<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
+class _MainShellState extends State<MainShell>
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   int tab = 2; // Чаты по умолчанию (как в TG)
   Profile? myProfile;
   String? dbError;
   StreamSubscription? _callsSub;
   final Set<String> _shownCalls = {};
+  late final AnimationController _tabAnim;
 
   @override
   void initState() {
     super.initState();
+    _tabAnim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+      value: 1,
+    );
     WidgetsBinding.instance.addObserver(this);
     SLineAppLifecycle.setForeground(true);
+    SLineDeepLinks.pending.addListener(_consumePendingLink);
     _boot();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _consumePendingLink());
+  }
+
+  bool _openingDeepLink = false;
+
+  Future<void> _consumePendingLink() async {
+    final uname = SLineDeepLinks.pending.value;
+    if (uname == null || _openingDeepLink || !mounted) return;
+    _openingDeepLink = true;
+    SLineDeepLinks.pending.value = null;
+    try {
+      if (!mounted) return;
+      await openSlineUsernameLink(context, widget.user, uname,
+          myProfile: myProfile);
+    } finally {
+      _openingDeepLink = false;
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     final fg = state == AppLifecycleState.resumed;
     SLineAppLifecycle.setForeground(fg);
+    if (fg) {
+      unawaited(_tryActivateOnResume());
+      unawaited(claimIncomingTransfers(widget.user.uid));
+    }
+  }
+
+  int _authEpoch = 0;
+
+  /// После возврата в приложение проверяем, не подтвердил ли пользователь
+  /// email/Telegram — тогда активируем аккаунт и пересобираем вкладки.
+  Future<void> _tryActivateOnResume() async {
+    try {
+      final before = await FirebaseDatabase.instance
+          .ref('verified_users/${widget.user.uid}')
+          .get()
+          .timeout(const Duration(seconds: 6));
+      if (before.exists && before.value == true) return;
+      final ok = await ensureAccountActivated(widget.user.uid);
+      if (ok && mounted) {
+        setState(() => _authEpoch++);
+        unawaited(_boot());
+      }
+    } catch (_) {}
   }
 
   Future<void> _boot() async {
     try {
+      try {
+        await ensureAccountActivated(widget.user.uid)
+            .timeout(const Duration(seconds: 12));
+      } catch (_) {}
       final p = await ensureWebProfile(widget.user);
       if (mounted) setState(() => myProfile = p);
+      try {
+        await claimIncomingTransfers(widget.user.uid);
+      } catch (_) {}
       try {
         NtfyListener.onMessage = (title, body) {
           if (!mounted) return;
@@ -5720,12 +7512,19 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    SLineDeepLinks.pending.removeListener(_consumePendingLink);
     _callsSub?.cancel();
+    _tabAnim.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    // Планшет: все четыре вкладки (контакты, звонки, чаты, настройки)
+    // используют двухпанельную раскладку, панель навигации — под левой колонкой.
+    final chatsSplit = slineIsTabletSplit(mq.size);
+    final listW = slineTabletListWidth(mq.size);
     return AnimatedBuilder(
       animation: themeCtrl,
       builder: (_, __) => Scaffold(
@@ -5752,18 +7551,34 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                     ),
                   ),
                 Expanded(
-                  child: IndexedStack(index: tab, children: [
-                    ContactsPage(user: widget.user, myProfile: myProfile),
-                    CallsPage(user: widget.user, myProfile: myProfile),
-                    ChatsPage(
-                        user: widget.user,
-                        myProfile: myProfile,
-                        onProfileTap: (p) => _openProfile(p)),
-                    SettingsPage(
-                        user: widget.user,
-                        myProfile: myProfile,
-                        onRefresh: _boot),
-                  ]),
+                  child: AnimatedBuilder(
+                    animation: _tabAnim,
+                    child: KeyedSubtree(
+                      key: ValueKey('shell_$_authEpoch'),
+                      child: IndexedStack(index: tab, children: [
+                        ContactsPage(user: widget.user, myProfile: myProfile),
+                        CallsPage(user: widget.user, myProfile: myProfile),
+                        ChatsPage(
+                            user: widget.user,
+                            myProfile: myProfile,
+                            onProfileTap: (p) => _openProfile(p)),
+                        SettingsPage(
+                            user: widget.user,
+                            myProfile: myProfile,
+                            onRefresh: _boot),
+                      ]),
+                    ),
+                    builder: (_, child) {
+                      final t = Curves.easeOutCubic.transform(_tabAnim.value);
+                      return Opacity(
+                        opacity: 0.45 + 0.55 * t,
+                        child: Transform.translate(
+                          offset: Offset(0, 10 * (1 - t)),
+                          child: child,
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ],
             ),
@@ -5786,21 +7601,23 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            // СТРОГО прибито к низу экрана (не к верху Stack)
+            // СТРОГО прибито к низу экрана (не к верху Stack).
+            // Планшет: все вкладки двухпанельные, панель навигации живёт
+            // под левой колонкой (ширина listW), а не по центру экрана.
             Positioned(
               left: 0,
-              right: 0,
+              right: chatsSplit ? null : 0,
               bottom: 0,
-              child: SafeArea(
-                top: false,
-                child: _TgIosBottomBar(
-                  index: tab,
-                  onChanged: (i) {
-                    HapticFeedback.selectionClick();
-                    setState(() => tab = i);
-                  },
-                  badges: const {},
-                ),
+              width: chatsSplit ? listW : null,
+              child: _TgIosBottomBar(
+                index: tab,
+                onChanged: (i) {
+                  HapticFeedback.selectionClick();
+                  if (i == tab) return;
+                  setState(() => tab = i);
+                  _tabAnim.forward(from: 0);
+                },
+                badges: const {},
               ),
             ),
           ],
@@ -5869,17 +7686,35 @@ class _Avatar extends StatelessWidget {
       this.size = 48,
       this.onTap});
 
-  Widget _letter() => Container(
-        width: size,
-        height: size,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(shape: BoxShape.circle, color: color),
-        child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
-            style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
-                fontSize: size * 0.38)),
-      );
+  Widget _letter() {
+    final hsl = HSLColor.fromColor(color);
+    final top = hsl
+        .withSaturation((hsl.saturation + 0.06).clamp(0.0, 1.0))
+        .withLightness((hsl.lightness + 0.06).clamp(0.0, 1.0))
+        .toColor();
+    final bottom = hsl
+        .withSaturation((hsl.saturation + 0.12).clamp(0.0, 1.0))
+        .withLightness((hsl.lightness - 0.12).clamp(0.0, 1.0))
+        .toColor();
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [top, bottom],
+        ),
+      ),
+      child: Text(name.isNotEmpty ? name[0].toUpperCase() : '?',
+          style: TextStyle(
+              color: Colors.white,
+              fontWeight: FontWeight.w700,
+              fontSize: size * 0.38)),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -5966,7 +7801,6 @@ class ChatsPage extends StatefulWidget {
 
 class _ChatsPageState extends State<ChatsPage> {
   StreamSubscription? _pendingCodesSub;
-  StreamSubscription? _deviceLinkSub;
   StreamSubscription? _securityAlertsSub;
   StreamSubscription? _mySessionWatch;
   Map<String, dynamic>? _securityAlert; // id + fields
@@ -5975,8 +7809,6 @@ class _ChatsPageState extends State<ChatsPage> {
   final Map<String, StreamSubscription> subs = {};
   StreamSubscription? indexSub;
   StreamSubscription? indexChildSub;
-  StreamSubscription? inboxSub;
-  StreamSubscription? outboxSub;
   VoidCallback? _syncListener;
   String? listError;
   /// uid → stories (только активные)
@@ -6016,8 +7848,10 @@ class _ChatsPageState extends State<ChatsPage> {
       final indexRef = FirebaseDatabase.instance.ref('user_chat_index/$me');
       indexSub = indexRef.onValue.listen((ev) {
         if (ev.snapshot.exists && ev.snapshot.value is Map) {
-          for (final k in (ev.snapshot.value as Map).keys) {
-            _attach(k.toString());
+          for (final e in (ev.snapshot.value as Map).entries) {
+            final v = e.value;
+            _attach(e.key.toString(),
+                indexData: v is Map ? Map<String, dynamic>.from(v) : null);
           }
         }
       }, onError: (e) {
@@ -6029,7 +7863,10 @@ class _ChatsPageState extends State<ChatsPage> {
       // Новый чат в индексе → сразу в список
       indexChildSub = indexRef.onChildAdded.listen((ev) {
         final k = ev.snapshot.key;
-        if (k != null && k.isNotEmpty) _attach(k);
+        if (k != null && k.isNotEmpty) {
+          final v = ev.snapshot.value;
+          _attach(k, indexData: v is Map ? Map<String, dynamic>.from(v) : null);
+        }
       }, onError: (_) {});
     } catch (e) {
       if (!_isPermError(e)) {
@@ -6037,45 +7874,8 @@ class _ChatsPageState extends State<ChatsPage> {
         if (msg.isNotEmpty) listError = msg;
       }
     }
-    // Входящие: если кто-то написал нам — добавляем чат в СВОЙ индекс
-    try {
-      inboxSub = FirebaseDatabase.instance
-          .ref('tables/messages')
-          .orderByChild('receiver_id')
-          .equalTo(me)
-          .limitToLast(40)
-          .onChildAdded
-          .listen((ev) {
-        if (ev.snapshot.value is! Map) return;
-        final d = Map<String, dynamic>.from(ev.snapshot.value as Map);
-        final sender = (d['sender_id'] ?? '').toString();
-        final receiver = (d['receiver_id'] ?? me).toString();
-        if (sender.isEmpty) return;
-        final key = dmPairKey(sender, receiver);
-        ChatListSync.ensureIndexed(myUid: me, chatKey: key, peerUid: sender);
-        _attach(key);
-      }, onError: (_) {});
-    } catch (_) {}
-    // Исходящие (на случай если индекс не записался)
-    try {
-      outboxSub = FirebaseDatabase.instance
-          .ref('tables/messages')
-          .orderByChild('sender_id')
-          .equalTo(me)
-          .limitToLast(40)
-          .onChildAdded
-          .listen((ev) {
-        if (ev.snapshot.value is! Map) return;
-        final d = Map<String, dynamic>.from(ev.snapshot.value as Map);
-        final sender = (d['sender_id'] ?? me).toString();
-        final receiver = (d['receiver_id'] ?? '').toString();
-        if (receiver.isEmpty) return;
-        final key = dmPairKey(sender, receiver);
-        ChatListSync.ensureIndexed(
-            myUid: me, chatKey: key, peerUid: receiver);
-        _attach(key);
-      }, onError: (_) {});
-    } catch (_) {}
+    // Входящие и исходящие чаты теперь приходят через user_chat_index
+    // (собеседник пишет булев маркер). Глобальный tables/messages закрыт.
     // Мгновенное обновление после отправки из ChatScreen
     _syncListener = () {
       final k = ChatListSync.lastChatKey.value;
@@ -6139,28 +7939,6 @@ class _ChatsPageState extends State<ChatsPage> {
         try {
           await sendSLineSystemMessage(me, formatSLineLoginCodeMessage(code));
           await ev.snapshot.ref.update({'_delivered': true});
-        } catch (_) {}
-      });
-      final email = (widget.myProfile?.email ?? '').toLowerCase();
-      final uname = (widget.myProfile?.username ?? '').toLowerCase();
-      _deviceLinkSub?.cancel();
-      _deviceLinkSub = FirebaseDatabase.instance
-          .ref('device_link')
-          .limitToLast(25)
-          .onChildAdded
-          .listen((ev) async {
-        if (ev.snapshot.value is! Map) return;
-        final d = Map<String, dynamic>.from(ev.snapshot.value as Map);
-        if (d['for_sline'] != true) return;
-        final login = (d['login'] ?? '').toString().toLowerCase();
-        final code = (d['code'] ?? '').toString();
-        final match = (email.isNotEmpty && login == email) ||
-            (uname.isNotEmpty && login == uname) ||
-            (d['uid']?.toString() == me);
-        if (!match || code.isEmpty || d['_pushed_chat'] == true) return;
-        try {
-          await sendSLineSystemMessage(me, formatSLineLoginCodeMessage(code));
-          await ev.snapshot.ref.update({'_pushed_chat': true});
         } catch (_) {}
       });
     } catch (_) {}
@@ -6247,71 +8025,130 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   Future<Profile?> _loadChannelOrGroupPeer(String key) async {
-    if (key.startsWith('c_')) {
-      try {
-        final cs = await FirebaseDatabase.instance
-            .ref('channels/${key.substring(2)}')
-            .get();
-        if (cs.exists && cs.value is Map) {
-          final d = Map<String, dynamic>.from(cs.value as Map);
-          final uname = (d['username'] ?? d['slug'] ?? '').toString().trim();
-          return Profile(
-            id: key,
-            firstName: (d['name'] ?? 'Канал').toString(),
-            username: uname.isNotEmpty ? uname : 'channel',
-            avatarUrl: d['avatar_url']?.toString(),
-            color: '#6D5DF6',
-            bio: (d['admin_id'] ?? '').toString(), // временно admin_id
-          );
-        }
-      } catch (_) {}
-    } else if (key.startsWith('g_')) {
-      try {
-        final gs = await FirebaseDatabase.instance
-            .ref('groups/${key.substring(2)}')
-            .get();
-        if (gs.exists && gs.value is Map) {
-          final d = Map<String, dynamic>.from(gs.value as Map);
-          final uname = (d['username'] ?? d['slug'] ?? '').toString().trim();
-          return Profile(
-            id: key,
-            firstName: (d['name'] ?? 'Группа').toString(),
-            username: uname.isNotEmpty ? uname : 'group',
-            avatarUrl: d['avatar_url']?.toString(),
-            color: '#6D5DF6',
-            bio: (d['admin_id'] ?? '').toString(),
-          );
-        }
-      } catch (_) {}
-    }
-    return null;
+    final info = await slResolveEntity(key);
+    if (info == null) return null;
+    return info.toProfile();
   }
 
-  void _attach(String key) {
+  void _attach(String key, {Map<String, dynamic>? indexData}) {
     if (listening.contains(key)) return;
     listening.add(key);
+    final me = widget.user.uid;
 
-    // Сразу показать канал/группу даже без сообщений
-    if (key.startsWith('c_') || key.startsWith('g_')) {
-      _loadChannelOrGroupPeer(key).then((peer) {
-        if (peer == null || !mounted) return;
-        if (chatsMap.containsKey(key)) return;
-        final kind = key.startsWith('c_') ? 'channel' : 'group';
-        chatsMap[key] = ChatPreview(
+    final idxTitle = (indexData?['title'] ??
+            indexData?['name'] ??
+            indexData?['display_name'] ??
+            '')
+        .toString()
+        .trim();
+    var idxAvatar = (indexData?['avatar_url'] ??
+            indexData?['avatarUrl'] ??
+            indexData?['photo_url'] ??
+            '')
+        .toString()
+        .trim();
+    if (idxAvatar.startsWith('//')) idxAvatar = 'https:$idxAvatar';
+    final idxChannel = indexData?['is_channel'] == true ||
+        (indexData?['type'] ?? '')
+            .toString()
+            .toLowerCase()
+            .contains('channel');
+    final idxGroup = indexData?['is_group'] == true;
+    final idxPeerId = (indexData?['peer_id'] ?? '').toString().trim();
+    final isEntityKey = key.startsWith('c_') ||
+        key.startsWith('g_') ||
+        idxChannel ||
+        idxGroup;
+
+    // Сразу показать канал/группу/сущность из индекса даже без сообщений:
+    // имя и тип берём из user_chat_index, затем уточняем из RTDB.
+    if (isEntityKey) {
+      final seedKind = idxChannel
+          ? 'channel'
+          : (idxGroup
+              ? 'group'
+              : (key.startsWith('c_') ? 'channel' : 'group'));
+      final seedName = idxTitle.isNotEmpty
+          ? idxTitle
+          : (seedKind == 'channel' ? 'Канал' : 'Группа');
+      final seedPeerId = idxPeerId.isNotEmpty
+          ? idxPeerId
+          : (key.startsWith('c_') || key.startsWith('g_')
+              ? key.substring(2)
+              : key);
+      final seedProfile = Profile(
+        id: key,
+        firstName: seedName,
+        username: seedKind == 'channel' ? 'channel' : 'group',
+        avatarUrl: idxAvatar.isEmpty ? null : idxAvatar,
+        color: '#6D5DF6',
+        bio:
+            (indexData?['owner_id'] ?? indexData?['admin_id'] ?? '').toString(),
+      );
+      final prevSeed = chatsMap[key];
+      final seeded = ChatPreview(
+        chatKey: key,
+        peerId: seedPeerId,
+        peer: seedProfile,
+        lastMessage: prevSeed?.lastMessage ?? '',
+        lastAt: prevSeed?.lastAt ?? DateTime.now().millisecondsSinceEpoch,
+        isSaved: false,
+        pinned: prevSeed?.pinned ?? false,
+        archived: prevSeed?.archived ?? false,
+        kind: seedKind,
+        unread: prevSeed?.unread ?? 0,
+      );
+      if (mounted) {
+        setState(() => chatsMap[key] = seeded);
+      } else {
+        chatsMap[key] = seeded;
+      }
+      slResolveEntity(
+              key,
+              entityIdHint: idxPeerId.isNotEmpty
+                  ? idxPeerId
+                  : (key.startsWith('c_') || key.startsWith('g_')
+                      ? key.substring(2)
+                      : ''))
+          .then((info) {
+        if (!mounted) return;
+        final cur = chatsMap[key] ?? seeded;
+        final kind = info?.kind ?? cur.kind;
+        final curPeer = cur.peer;
+        final prof = info?.toProfile() ??
+            Profile(
+              id: key,
+              firstName: curPeer?.firstName.trim().isNotEmpty == true
+                  ? curPeer!.firstName
+                  : seedName,
+              username: curPeer?.username.isNotEmpty == true
+                  ? curPeer!.username
+                  : (kind == 'channel' ? 'channel' : 'group'),
+              avatarUrl: curPeer?.avatarUrl ??
+                  (idxAvatar.isEmpty ? null : idxAvatar),
+              color: '#6D5DF6',
+              bio: info?.ownerId ?? curPeer?.bio ?? '',
+            );
+        final updated = ChatPreview(
           chatKey: key,
-          peerId: key.startsWith('c_') ? key.substring(2) : key,
-          peer: peer,
-          lastMessage: kind == 'channel' ? 'Канал' : 'Группа',
-          lastAt: DateTime.now().millisecondsSinceEpoch,
+          peerId: info?.id ?? cur.peerId,
+          peer: prof,
+          lastMessage: cur.lastMessage,
+          lastAt: cur.lastAt,
           isSaved: false,
+          pinned: cur.pinned,
+          archived: cur.archived,
           kind: kind,
+          unread: cur.unread,
         );
-        if (mounted) setState(() {});
-      });
+        setState(() {
+          chatsMap[key] = updated;
+          if (_tabletSelected?.chatKey == key) _tabletSelected = updated;
+        });
+      }).catchError((_) {});
     }
 
     subs[key] = chatMsgsRef(key).limitToLast(1).onValue.listen((ev) async {
-      final me = widget.user.uid;
       ChatMessage? last;
       if (ev.snapshot.exists && ev.snapshot.value is Map) {
         for (final e
@@ -6324,35 +8161,76 @@ class _ChatsPageState extends State<ChatsPage> {
         }
       }
 
-      // Для DM без сообщений — ничего; для g_/c_ уже посеяли выше
       if (last == null) {
-        if (key.startsWith('c_') || key.startsWith('g_')) return;
         return;
       }
 
-      String peerId = me;
-      if (key != dmPairKey(me, me)) {
-        if (last.receiverId != null && last.receiverId!.isNotEmpty) {
-          peerId = last.senderId == me ? last.receiverId! : last.senderId;
-        } else if (key.startsWith('${me}_')) {
-          peerId = key.substring(me.length + 1);
-        } else if (key.endsWith('_$me')) {
-          peerId = key.substring(0, key.length - me.length - 1);
+      SlEntityInfo? info;
+      if (isEntityKey) {
+        info = await slResolveEntity(key, entityIdHint: idxPeerId);
+        if (info == null &&
+            last.receiverId != null &&
+            last.receiverId!.isNotEmpty) {
+          info = await slResolveEntity(key, entityIdHint: last.receiverId);
         }
       }
-      Profile? peer = await _loadChannelOrGroupPeer(key);
-      if (peerId == kSLineSystemUid || key.contains(kSLineSystemUid)) {
-        peer = slineSystemProfile();
-        peerId = kSLineSystemUid;
+
+      String peerId = me;
+      Profile? peer;
+      String kind = 'dm';
+      if (isEntityKey) {
+        if (info != null) {
+          kind = info.kind;
+          peer = info.toProfile();
+          peerId = info.id;
+        } else {
+          kind = (key.startsWith('c_') || idxChannel) ? 'channel' : 'group';
+          peerId = idxPeerId.isNotEmpty
+              ? idxPeerId
+              : (key.startsWith('c_') || key.startsWith('g_')
+                  ? key.substring(2)
+                  : key);
+          final curPeer = chatsMap[key]?.peer;
+          peer = Profile(
+            id: key,
+            firstName: idxTitle.isNotEmpty
+                ? idxTitle
+                : (curPeer?.firstName.trim().isNotEmpty == true
+                    ? curPeer!.firstName
+                    : (kind == 'channel' ? 'Канал' : 'Группа')),
+            username: kind == 'channel' ? 'channel' : 'group',
+            avatarUrl:
+                curPeer?.avatarUrl ?? (idxAvatar.isEmpty ? null : idxAvatar),
+            color: '#6D5DF6',
+          );
+        }
+      } else {
+        if (key != dmPairKey(me, me)) {
+          if (last.receiverId != null && last.receiverId!.isNotEmpty) {
+            peerId = last.senderId == me ? last.receiverId! : last.senderId;
+          } else if (key.startsWith('${me}_')) {
+            peerId = key.substring(me.length + 1);
+          } else if (key.endsWith('_$me')) {
+            peerId = key.substring(0, key.length - me.length - 1);
+          }
+        }
+        if (peerId == kSLineSystemUid || key.contains(kSLineSystemUid)) {
+          peer = slineSystemProfile();
+          peerId = kSLineSystemUid;
+        } else if (key == dmPairKey(me, me) || peerId == me) {
+          kind = 'saved';
+          peerId = me;
+          peer = Profile.saved(me);
+        } else {
+          peer = await loadProfile(peerId);
+          peer ??= Profile(
+              id: peerId,
+              firstName: peerId == kSLineSystemUid ? 'SLine' : 'User',
+              username: peerId.length > 6
+                  ? peerId.substring(0, 6)
+                  : peerId);
+        }
       }
-      peer ??=
-          peerId == me ? Profile.saved(me) : await loadProfile(peerId);
-      peer ??= Profile(
-          id: peerId,
-          firstName: peerId == kSLineSystemUid ? 'SLine' : 'User',
-          username: peerId == kSLineSystemUid
-              ? 'sline'
-              : (peerId.length > 6 ? peerId.substring(0, 6) : peerId));
       String preview = last.content.trim();
       // Не показывать сырой E2EE JSON в списке
       if (preview.startsWith('{') &&
@@ -6386,7 +8264,10 @@ class _ChatsPageState extends State<ChatsPage> {
           preview = '📎 Файл';
           break;
         case 'gift':
-          preview = '🎁 ${SLineGifts.labelFor(last.fileUrl)}';
+          final gi = last.gift;
+          preview = gi != null
+              ? '${gi.emoji} ${gi.title}'
+              : '🎁 ${SLineGifts.labelFor(last.fileUrl)}';
           break;
         case 'location':
           preview = '📍 Геопозиция';
@@ -6406,20 +8287,9 @@ class _ChatsPageState extends State<ChatsPage> {
           }
           break;
       }
-      String kind = 'dm';
-      if (key.startsWith('c_')) {
-        kind = 'channel';
-        if (peerId == me) peerId = key.substring(2);
-      } else if (key.startsWith('g_')) {
-        kind = 'group';
-        if (peerId == me) peerId = key;
-      } else if (key == dmPairKey(me, me) || peerId == me) {
-        kind = 'saved';
-        peerId = me;
-      }
       final isSavedChat = kind == 'saved';
       final prev = chatsMap[key];
-      chatsMap[key] = ChatPreview(
+      final updated = ChatPreview(
           chatKey: key,
           peerId: peerId,
           peer: peer,
@@ -6428,8 +8298,13 @@ class _ChatsPageState extends State<ChatsPage> {
           isSaved: isSavedChat,
           pinned: prev?.pinned ?? false,
           archived: prev?.archived ?? false,
-          kind: kind);
-      if (mounted) setState(() {});
+          kind: kind,
+          unread: prev?.unread ?? 0);
+      if (!mounted) return;
+      setState(() {
+        chatsMap[key] = updated;
+        if (_tabletSelected?.chatKey == key) _tabletSelected = updated;
+      });
     }, onError: (e) {
       if (mounted && !_isPermError(e)) {
         final msg = permissionHelp(e);
@@ -6442,8 +8317,6 @@ class _ChatsPageState extends State<ChatsPage> {
   void dispose() {
     indexSub?.cancel();
     indexChildSub?.cancel();
-    inboxSub?.cancel();
-    outboxSub?.cancel();
     if (_syncListener != null) {
       ChatListSync.lastChatKey.removeListener(_syncListener!);
     }
@@ -6451,7 +8324,6 @@ class _ChatsPageState extends State<ChatsPage> {
       s.cancel();
     }
     _pendingCodesSub?.cancel();
-    _deviceLinkSub?.cancel();
     _securityAlertsSub?.cancel();
     _mySessionWatch?.cancel();
     super.dispose();
@@ -6569,7 +8441,7 @@ class _ChatsPageState extends State<ChatsPage> {
       margin: const EdgeInsets.fromLTRB(12, 8, 12, 4),
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
       decoration: BoxDecoration(
-        color: dark ? const Color(0xFF1C1C1E) : const Color(0xFFF2F2F7),
+        color: dark ? themeCtrl.panel : themeCtrl.bg,
         borderRadius: BorderRadius.circular(14),
       ),
       child: Column(
@@ -6720,22 +8592,26 @@ class _ChatsPageState extends State<ChatsPage> {
 
   /// Удаление группы/канала: админ выбирает «Передать права и выйти» или «Удалить навсегда»
   Future<void> _deleteGroupOrChannel(ChatPreview c) async {
-    final isChannel = c.chatKey.startsWith('c_');
-    final id = c.chatKey.substring(2);
+    final me = widget.user.uid;
+    final info = await slResolveEntity(c.chatKey,
+        entityIdHint: c.peerId.isNotEmpty ? c.peerId : null);
+    final isChannel = info?.isChannel ??
+        (c.kind == 'channel' || c.chatKey.startsWith('c_'));
+    final id = info?.id ??
+        ((c.chatKey.startsWith('c_') || c.chatKey.startsWith('g_'))
+            ? c.chatKey.substring(2)
+            : c.peerId);
+    final entityRoot = info?.root ?? (isChannel ? 'channels' : 'groups');
+    final membersPath = isChannel ? 'channel_members/$id' : 'group_members/$id';
     final label = isChannel ? 'канал' : 'группу';
     final Label = isChannel ? 'Канал' : 'Группу';
-    final me = widget.user.uid;
 
     // Проверяем, админ ли
-    bool isAdmin = false;
-    String? currentAdmin;
+    bool isAdmin = info != null &&
+        ((info.adminId.isNotEmpty && info.adminId == me) ||
+            (info.ownerId.isNotEmpty && info.ownerId == me));
+    String? currentAdmin = info?.adminId;
     try {
-      final path = isChannel ? 'channels/$id' : 'groups/$id';
-      final snap = await FirebaseDatabase.instance.ref(path).get();
-      if (snap.exists && snap.value is Map) {
-        currentAdmin = (snap.value as Map)['admin_id']?.toString();
-        isAdmin = currentAdmin == me;
-      }
       if (!isAdmin) {
         final mPath = isChannel
             ? 'channel_members/$id/$me'
@@ -6743,7 +8619,7 @@ class _ChatsPageState extends State<ChatsPage> {
         final ms = await FirebaseDatabase.instance.ref(mPath).get();
         if (ms.exists && ms.value is Map) {
           final role = (ms.value as Map)['role']?.toString() ?? '';
-          if (role == 'admin') isAdmin = true;
+          if (role == 'admin' || role == 'owner') isAdmin = true;
         }
       }
     } catch (_) {}
@@ -6762,15 +8638,7 @@ class _ChatsPageState extends State<ChatsPage> {
           false;
       if (!ok) return;
       try {
-        if (isChannel) {
-          await FirebaseDatabase.instance
-              .ref('channel_members/$id/$me')
-              .remove();
-        } else {
-          await FirebaseDatabase.instance
-              .ref('group_members/$id/$me')
-              .remove();
-        }
+        await FirebaseDatabase.instance.ref('$membersPath/$me').remove();
         await FirebaseDatabase.instance
             .ref('user_chat_index/$me/${c.chatKey}')
             .remove();
@@ -6780,6 +8648,7 @@ class _ChatsPageState extends State<ChatsPage> {
           chatsMap.remove(c.chatKey);
           subs.remove(c.chatKey)?.cancel();
           listening.remove(c.chatKey);
+          if (_tabletSelected?.chatKey == c.chatKey) _tabletSelected = null;
         });
       }
       return;
@@ -6791,7 +8660,7 @@ class _ChatsPageState extends State<ChatsPage> {
       backgroundColor: Colors.transparent,
       builder: (ctx) {
         final isLight = themeCtrl.light;
-        final bg = isLight ? Colors.white : const Color(0xFF2C2C2E);
+        final bg = isLight ? Colors.white : themeCtrl.panel;
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
@@ -6901,9 +8770,7 @@ class _ChatsPageState extends State<ChatsPage> {
       // Список участников для передачи
       final members = <Profile>[];
       try {
-        final mPath =
-            isChannel ? 'channel_members/$id' : 'group_members/$id';
-        final ms = await FirebaseDatabase.instance.ref(mPath).get();
+        final ms = await FirebaseDatabase.instance.ref(membersPath).get();
         if (ms.exists && ms.value is Map) {
           for (final e in (ms.value as Map).entries) {
             final uid = e.key.toString();
@@ -6968,21 +8835,33 @@ class _ChatsPageState extends State<ChatsPage> {
       if (newAdmin == null) return;
 
       try {
-        final path = isChannel ? 'channels/$id' : 'groups/$id';
+        final path = '$entityRoot/$id';
         await FirebaseDatabase.instance
             .ref(path)
             .update({'admin_id': newAdmin.id});
+        // owner_id по правилам нельзя менять не-staff, но пробуем best-effort
+        try {
+          await FirebaseDatabase.instance
+              .ref(path)
+              .update({'owner_id': newAdmin.id});
+        } catch (_) {}
+        slInvalidateEntityCache();
         if (isChannel) {
           await FirebaseDatabase.instance
               .ref('channel_members/$id/${newAdmin.id}')
               .update({'role': 'admin'});
+          try {
+            await FirebaseDatabase.instance
+                .ref('group_members/$id/${newAdmin.id}')
+                .update({'role': 'admin'});
+          } catch (_) {}
           await FirebaseDatabase.instance
               .ref('channel_members/$id/$me')
               .remove();
         } else {
           await FirebaseDatabase.instance
               .ref('group_members/$id/${newAdmin.id}')
-              .set(true);
+              .update({'role': 'admin'});
           await FirebaseDatabase.instance
               .ref('group_members/$id/$me')
               .remove();
@@ -6995,6 +8874,7 @@ class _ChatsPageState extends State<ChatsPage> {
             chatsMap.remove(c.chatKey);
             subs.remove(c.chatKey)?.cancel();
             listening.remove(c.chatKey);
+            if (_tabletSelected?.chatKey == c.chatKey) _tabletSelected = null;
           });
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
               content: Text(
@@ -7025,9 +8905,7 @@ class _ChatsPageState extends State<ChatsPage> {
       if (!confirm) return;
       try {
         // Удалить members у всех + их индекс
-        final mPath =
-            isChannel ? 'channel_members/$id' : 'group_members/$id';
-        final ms = await FirebaseDatabase.instance.ref(mPath).get();
+        final ms = await FirebaseDatabase.instance.ref(membersPath).get();
         if (ms.exists && ms.value is Map) {
           for (final uid in (ms.value as Map).keys) {
             try {
@@ -7037,9 +8915,10 @@ class _ChatsPageState extends State<ChatsPage> {
             } catch (_) {}
           }
         }
-        await FirebaseDatabase.instance.ref(mPath).remove();
-        final path = isChannel ? 'channels/$id' : 'groups/$id';
-        await FirebaseDatabase.instance.ref(path).remove();
+        await FirebaseDatabase.instance.ref(membersPath).remove();
+        // Удаляем узел сущности во всех корнях (channels/groups/tables/*)
+        await slDeleteEntityNodes(id, isChannel);
+        slInvalidateEntityCache();
         try {
           await chatMsgsRef(c.chatKey).remove();
         } catch (_) {}
@@ -7051,6 +8930,7 @@ class _ChatsPageState extends State<ChatsPage> {
             chatsMap.remove(c.chatKey);
             subs.remove(c.chatKey)?.cancel();
             listening.remove(c.chatKey);
+            if (_tabletSelected?.chatKey == c.chatKey) _tabletSelected = null;
           });
           ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text('$Label удалён(а) для всех')));
@@ -7067,7 +8947,7 @@ class _ChatsPageState extends State<ChatsPage> {
   Widget _confirmSheet(BuildContext ctx,
       {required String title, String? body, required String actionLabel}) {
     final isLight = themeCtrl.light;
-    final bg = isLight ? Colors.white : const Color(0xFF2C2C2E);
+    final bg = isLight ? Colors.white : themeCtrl.panel;
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
@@ -7152,62 +9032,85 @@ class _ChatsPageState extends State<ChatsPage> {
     );
   }
 
-  bool get _isTabletSplit {
-    final s = MediaQuery.sizeOf(context);
-    return s.shortestSide >= 600 && s.width >= 800;
-  }
+  bool get _isTabletSplit => slineIsTabletSplit(MediaQuery.sizeOf(context));
 
   void openChat(ChatPreview c) async {
     if (selectMode) {
       _toggleSelect(c.chatKey);
       return;
     }
-    // Планшет: чат справа без push
-    if (_isTabletSplit &&
-        !c.chatKey.startsWith('c_') &&
-        !c.chatKey.startsWith('g_')) {
+    // Планшет: любой чат (личный, группа, канал) открывается справа без push.
+    // Список слева остаётся видимым, выбор сохраняется при смене вкладок/повороте.
+    if (_isTabletSplit) {
+      HapticFeedback.selectionClick();
       setState(() => _tabletSelected = c);
       return;
     }
-    if (c.chatKey.startsWith('c_')) {
-      final id = c.chatKey.substring(2);
-      // admin_id хранится в peer.bio (см. _loadChannelOrGroupPeer)
-      var isAdmin = (c.peer?.bio ?? '') == widget.user.uid;
-      String slug = c.peer?.username ?? '';
-      String desc = '';
-      bool isPublic = true;
-      try {
-        final cs =
-            await FirebaseDatabase.instance.ref('channels/$id').get();
-        if (cs.exists && cs.value is Map) {
-          final d = Map<String, dynamic>.from(cs.value as Map);
-          isAdmin = (d['admin_id'] ?? '').toString() == widget.user.uid;
-          slug = (d['slug'] ?? d['username'] ?? slug).toString();
-          desc = (d['description'] ?? '').toString();
-          isPublic = d['public'] != false;
+    final isChannelChat = c.kind == 'channel' || c.chatKey.startsWith('c_');
+    final isEntityChat = isChannelChat ||
+        c.kind == 'group' ||
+        c.chatKey.startsWith('g_');
+    if (isEntityChat) {
+      final info = await slResolveEntity(c.chatKey,
+          entityIdHint: c.peerId.isNotEmpty ? c.peerId : null);
+      final isChannel = info?.isChannel ?? isChannelChat;
+      // peer_id из индекса — это ключ узла (для веб-сущностей совпадает с
+      // chatKey g_..., для мобильных — push-id без префикса).
+      final id = info?.id ??
+          (c.peerId.isNotEmpty
+              ? c.peerId
+              : (c.chatKey.startsWith('c_') || c.chatKey.startsWith('g_')
+                  ? c.chatKey.substring(2)
+                  : c.chatKey));
+      if (isChannel) {
+        var isAdmin = info != null &&
+            (info.adminId == widget.user.uid ||
+                info.ownerId == widget.user.uid);
+        final slug = info?.slug.isNotEmpty == true
+            ? info!.slug
+            : (c.peer?.username ?? '');
+        final desc = info?.description ?? '';
+        final isPublic = info?.isPublic ?? true;
+        if (!isAdmin) {
+          try {
+            final ms = await FirebaseDatabase.instance
+                .ref('channel_members/$id/${widget.user.uid}')
+                .get();
+            if (ms.exists && ms.value is Map) {
+              final role = (ms.value as Map)['role']?.toString() ?? '';
+              if (role == 'admin' || role == 'owner') isAdmin = true;
+            }
+          } catch (_) {}
         }
-        // роль в members
-        final ms = await FirebaseDatabase.instance
-            .ref('channel_members/$id/${widget.user.uid}')
-            .get();
-        if (ms.exists && ms.value is Map) {
-          final role = (ms.value as Map)['role']?.toString() ?? '';
-          if (role == 'admin') isAdmin = true;
-        }
-      } catch (_) {}
-      if (!mounted) return;
+        if (!mounted) return;
+        Navigator.of(context).push(MaterialPageRoute(
+          builder: (_) => ChannelScreen(
+            user: widget.user,
+            channelId: id,
+            chatKey: c.chatKey,
+            channelName: info?.name ?? c.peer?.displayName ?? 'Канал',
+            avatarUrl: info?.avatarUrl ?? c.peer?.avatarUrl,
+            description: desc,
+            isAdmin: isAdmin,
+            isPublic: isPublic,
+            slug: slug,
+          ),
+        ));
+        return;
+      }
+      final peer = info?.toProfile() ??
+          c.peer ??
+          Profile(
+              id: c.chatKey,
+              firstName: 'Группа',
+              username: 'group',
+              color: '#6D5DF6');
       Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => ChannelScreen(
-          user: widget.user,
-          channelId: id,
-          channelName: c.peer?.displayName ?? 'Канал',
-          avatarUrl: c.peer?.avatarUrl,
-          description: desc,
-          isAdmin: isAdmin,
-          isPublic: isPublic,
-          slug: slug,
-        ),
-      ));
+          builder: (_) => ChatScreen(
+              user: widget.user,
+              peer: peer,
+              chatKey: c.chatKey,
+              myProfile: widget.myProfile)));
       return;
     }
     final peer = c.peer ??
@@ -7260,6 +9163,7 @@ class _ChatsPageState extends State<ChatsPage> {
         listening.remove(k);
         pinnedKeys.remove(k);
         archivedKeys.remove(k);
+        if (_tabletSelected?.chatKey == k) _tabletSelected = null;
       });
       try {
         await FirebaseDatabase.instance
@@ -7365,20 +9269,42 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   void _openSearch() {
+    final tablet = _isTabletSplit;
     Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => SearchPage(
             user: widget.user,
             myProfile: widget.myProfile,
             onOpenChat: (p) {
               Navigator.pop(context);
-              final key = dmPairKey(widget.user.uid, p.id);
-              Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => ChatScreen(
-                      user: widget.user,
-                      peer: p,
-                      chatKey: key,
-                      myProfile: widget.myProfile)));
-            })));
+              final me = widget.user.uid;
+              final isSaved = p.isSaved || p.id == me;
+              final key = dmPairKey(me, isSaved ? me : p.id);
+              final preview = ChatPreview(
+                chatKey: key,
+                peerId: isSaved ? me : p.id,
+                peer: isSaved ? Profile.saved(me) : p,
+                isSaved: isSaved,
+                kind: isSaved ? 'saved' : 'dm',
+              );
+              if (tablet) {
+                openChat(preview);
+              } else {
+                Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => ChatScreen(
+                        user: widget.user,
+                        peer: preview.peer!,
+                        chatKey: key,
+                        myProfile: widget.myProfile)));
+              }
+            },
+            onPickEntity: tablet
+                ? (info) {
+                    Navigator.pop(context);
+                    openChat(info.toChatPreview(
+                        lastMessage: info.fallbackName,
+                        lastAt: DateTime.now().millisecondsSinceEpoch));
+                  }
+                : null)));
   }
 
   @override
@@ -7414,51 +9340,55 @@ class _ChatsPageState extends State<ChatsPage> {
                     child: Transform.translate(
                       offset: Offset(0, -12 * _storiesCollapse),
                       child: Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 10, 12, 4),
+                    padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
                     child: Row(children: [
-                      if (selectMode)
+                      if (selectMode) ...[
                         TextButton(
                           onPressed: _exitSelect,
-                          child: Text('Готово',
-                              style: TextStyle(
-                                  color: SLineColors.accentA,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 16)),
-                        )
-                      else
-                        Expanded(
-                            child: Padding(
-                          padding: const EdgeInsets.only(left: 8),
-                          child: Text('Чаты',
-                              style: TextStyle(
-                                  fontSize: 30,
-                                  fontWeight: FontWeight.w800,
-                                  letterSpacing: -0.6,
-                                  color: themeCtrl.text)),
-                        )),
-                      if (selectMode)
+                          child: const Text('Готово'),
+                        ),
                         Expanded(
                           child: Text(
                             selectedKeys.isEmpty
-                                ? 'Выберите'
+                                ? 'Выберите чаты'
                                 : 'Выбрано: ${selectedKeys.length}',
                             textAlign: TextAlign.center,
                             style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w600,
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.w700,
                                 color: themeCtrl.text),
                           ),
                         ),
-                      if (!selectMode) ...[
-                        IconButton(
-                            onPressed: _openSearch,
-                            icon: Icon(Icons.search, color: themeCtrl.text)),
-                        IconButton(
-                            onPressed: _showCreateMenu,
-                            style: IconButton.styleFrom(
-                                backgroundColor: SLineColors.accentA,
-                                foregroundColor: Colors.white),
-                            icon: const Icon(Icons.edit_square, size: 18)),
+                        const SizedBox(width: 56),
+                      ] else ...[
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Чаты',
+                                  style: TextStyle(
+                                      fontSize: 30,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: -0.6,
+                                      color: themeCtrl.text)),
+                              Padding(
+                                padding: const EdgeInsets.only(top: 1),
+                                child: Text(
+                                  '${items.length} ${_tgChatsWord(items.length)}',
+                                  style: TextStyle(
+                                      fontSize: 12.5, color: themeCtrl.muted),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        _TgHeaderAction(
+                            icon: Icons.search_rounded, onTap: _openSearch),
+                        const SizedBox(width: 8),
+                        _TgHeaderAction(
+                            icon: Icons.edit_square,
+                            onTap: _showCreateMenu,
+                            filled: true),
                       ],
                     ]),
                   ),
@@ -7490,8 +9420,8 @@ class _ChatsPageState extends State<ChatsPage> {
                   ),
                   SliverToBoxAdapter(
                     child: SizedBox(
-                      height: 40 * (1.0 - _storiesCollapse * 0.5)
-                          .clamp(0.35, 1.0),
+                      height: (38 * (1.0 - _storiesCollapse * 0.45))
+                          .clamp(32.0, 38.0),
                       child: Opacity(
                         opacity: (1.0 - _storiesCollapse * 0.5).clamp(0.4, 1.0),
                         child: ListView(
@@ -7516,22 +9446,18 @@ class _ChatsPageState extends State<ChatsPage> {
                                         horizontal: 14, vertical: 7),
                                     decoration: BoxDecoration(
                                       color: folder == f.$1
-                                          ? const Color(0xFF007AFF)
-                                          : (themeCtrl.light
-                                              ? const Color(0xFFF2F2F7)
-                                              : const Color(0xFF2C2C2E)),
-                                      borderRadius: BorderRadius.circular(18),
+                                          ? SLineColors.accentA
+                                          : themeCtrl.input,
+                                      borderRadius: BorderRadius.circular(16),
                                     ),
                                     child: Text(
                                       f.$2,
                                       style: TextStyle(
-                                        fontSize: 14,
+                                        fontSize: 13.5,
                                         fontWeight: FontWeight.w600,
                                         color: folder == f.$1
                                             ? Colors.white
-                                            : (themeCtrl.light
-                                                ? const Color(0xFF000000)
-                                                : Colors.white),
+                                            : themeCtrl.text,
                                       ),
                                     ),
                                   ),
@@ -7555,23 +9481,23 @@ class _ChatsPageState extends State<ChatsPage> {
                 if (!selectMode)
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 4),
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
                       child: GestureDetector(
                         onTap: _openSearch,
                         child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 12),
+                          height: 40,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
                           decoration: BoxDecoration(
                             color: themeCtrl.input,
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: Row(children: [
-                            Icon(Icons.search,
+                            Icon(Icons.search_rounded,
                                 color: themeCtrl.muted, size: 20),
-                            const SizedBox(width: 10),
+                            const SizedBox(width: 8),
                             Text('Поиск',
-                                style: TextStyle(color: themeCtrl.muted)),
+                                style: TextStyle(
+                                    color: themeCtrl.muted, fontSize: 15.5)),
                           ]),
                         ),
                       ),
@@ -7583,7 +9509,22 @@ class _ChatsPageState extends State<ChatsPage> {
                       final c = items[i];
                       final peer = c.peer;
                       final selected = selectedKeys.contains(c.chatKey);
-                      return _SwipeChatRow(
+                      final activeOnTablet =
+                          tablet && _tabletSelected?.chatKey == c.chatKey;
+                      // Плавное появление строки списка (как в Telegram).
+                      return TweenAnimationBuilder<double>(
+                        key: ValueKey('row_in_${c.chatKey}'),
+                        tween: Tween(begin: 0, end: 1),
+                        duration: const Duration(milliseconds: 240),
+                        curve: Curves.easeOutCubic,
+                        builder: (_, t, child) => Opacity(
+                          opacity: t,
+                          child: Transform.translate(
+                            offset: Offset(-12 * (1 - t), 0),
+                            child: child,
+                          ),
+                        ),
+                        child: _SwipeChatRow(
                         isSaved: c.isSaved,
                         pinned: c.pinned,
                         isArchived: archivedKeys.contains(c.chatKey) ||
@@ -7651,7 +9592,9 @@ class _ChatsPageState extends State<ChatsPage> {
                             return;
                           }
                           // Группа/канал: у админа — передать права или удалить навсегда
-                          if (c.chatKey.startsWith('c_') ||
+                          if (c.kind == 'channel' ||
+                              c.kind == 'group' ||
+                              c.chatKey.startsWith('c_') ||
                               c.chatKey.startsWith('g_')) {
                             await _deleteGroupOrChannel(c);
                             return;
@@ -7667,12 +9610,16 @@ class _ChatsPageState extends State<ChatsPage> {
                             chatsMap.remove(c.chatKey);
                             subs.remove(c.chatKey)?.cancel();
                             listening.remove(c.chatKey);
+                            if (_tabletSelected?.chatKey == c.chatKey) {
+                              _tabletSelected = null;
+                            }
                           });
                         },
                         child: _TgChatListTile(
                           preview: c,
                           peer: peer,
                           selected: selected,
+                          active: activeOnTablet,
                           selectMode: selectMode,
                           muted: mutedKeys.contains(c.chatKey),
                           pinned: c.pinned,
@@ -7701,6 +9648,7 @@ class _ChatsPageState extends State<ChatsPage> {
                             return "${dt.day} ${months[dt.month]}";
                           }(),
                         ),
+                      ),
                       );
                     },
                     childCount: items.length,
@@ -7715,9 +9663,7 @@ class _ChatsPageState extends State<ChatsPage> {
           ), // Expanded
           if (selectMode)
             Material(
-              color: themeCtrl.light
-                  ? Colors.white.withValues(alpha: 0.95)
-                  : const Color(0xFF1C1C1E).withValues(alpha: 0.96),
+              color: themeCtrl.panel.withValues(alpha: 0.97),
               elevation: 8,
               child: SafeArea(
                 top: false,
@@ -7773,44 +9719,42 @@ class _ChatsPageState extends State<ChatsPage> {
 
     if (!tablet) return listPane;
 
-    final sel = _tabletSelected;
+    // Живой выбранный чат: берём актуальную версию из chatsMap, чтобы превью
+    // и профиль обновлялись, а выбор сохранялся при повороте и смене вкладок.
+    final stored = _tabletSelected;
+    final sel = stored == null ? null : (chatsMap[stored.chatKey] ?? stored);
     Widget right;
     if (sel == null) {
-      right = ColoredBox(
-        color: themeCtrl.bg,
-        child: Center(
-          child: Text(
-            'Выберите чат',
-            style: TextStyle(color: themeCtrl.muted, fontSize: 16),
-          ),
-        ),
-      );
+      right = const _TabletEmptyPane(key: ValueKey('right_empty'));
     } else {
       final peer = sel.peer ??
           Profile(
             id: sel.peerId,
-            firstName: 'User',
-            username: sel.peerId.substring(0, sel.peerId.length.clamp(0, 6)),
+            firstName: sel.kind == 'channel'
+                ? 'Канал'
+                : (sel.kind == 'group' ? 'Группа' : 'User'),
+            username: sel.kind == 'channel'
+                ? 'channel'
+                : (sel.kind == 'group'
+                    ? 'group'
+                    : sel.peerId.substring(0, sel.peerId.length.clamp(0, 6))),
           );
-      right = ChatScreen(
+      final pane = _TabletChatPane(
         key: ValueKey('tablet_${sel.chatKey}'),
         user: widget.user,
-        peer: sel.isSaved ? Profile.saved(widget.user.uid) : peer,
-        chatKey: sel.chatKey,
         myProfile: widget.myProfile,
+        chatKey: sel.chatKey,
+        peer: sel.isSaved ? Profile.saved(widget.user.uid) : peer,
+        kindHint: sel.isSaved ? 'saved' : sel.kind,
+        entityIdHint: sel.peerId,
+      );
+      right = KeyedSubtree(
+        key: ValueKey('right_${sel.chatKey}'),
+        child: pane,
       );
     }
 
-    return Row(
-      children: [
-        SizedBox(
-          width: 380,
-          child: Material(color: themeCtrl.bg, child: listPane),
-        ),
-        VerticalDivider(width: 1, color: themeCtrl.muted.withValues(alpha: 0.2)),
-        Expanded(child: right),
-      ],
-    );
+    return _SLineTabletSplit(list: listPane, right: right);
   }
 
   Widget _selAction(IconData icon, String label, VoidCallback? onTap,
@@ -7836,10 +9780,31 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   void _showCreateMenu() {
+    final tablet = _isTabletSplit;
+    final uid = widget.user.uid;
     Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => StartChatPage(
         user: widget.user,
         myProfile: widget.myProfile,
+        onTabletOpenDm: tablet
+            ? (p) {
+                if (!mounted) return;
+                openChat(ChatPreview(
+                  chatKey: dmPairKey(uid, p.id),
+                  peerId: p.id,
+                  peer: p,
+                  kind: 'dm',
+                ));
+              }
+            : null,
+        onTabletPickEntity: tablet
+            ? (info) {
+                if (!mounted) return;
+                openChat(info.toChatPreview(
+                    lastMessage: info.fallbackName,
+                    lastAt: DateTime.now().millisecondsSinceEpoch));
+              }
+            : null,
       ),
     ));
   }
@@ -7911,9 +9876,9 @@ class _ChatsPageState extends State<ChatsPage> {
                   decoration: const BoxDecoration(
                     shape: BoxShape.circle,
                     gradient: LinearGradient(colors: [
-                      Color(0xFF8B7CFF),
-                      Color(0xFF6D5DF6),
-                      Color(0xFF5B8CFF),
+                      Color(0xFF2AABEE),
+                      Color(0xFF3390EC),
+                      Color(0xFF1E88E5),
                     ]),
                   ),
                   child: Container(
@@ -7928,12 +9893,12 @@ class _ChatsPageState extends State<ChatsPage> {
                       decoration: const BoxDecoration(
                         shape: BoxShape.circle,
                         gradient: LinearGradient(colors: [
-                          Color(0xFF9B8CFF),
-                          Color(0xFF6D5DF6),
+                          Color(0xFF2AABEE),
+                          Color(0xFF3390EC),
                         ]),
                       ),
-                      child: const Icon(Icons.star_rounded,
-                          color: Colors.white, size: 28),
+                      child: const Icon(Icons.explore_rounded,
+                          color: Colors.white, size: 26),
                     ),
                   ),
                 ),
@@ -8007,7 +9972,7 @@ class _ChatsPageState extends State<ChatsPage> {
             decoration: const BoxDecoration(
               shape: BoxShape.circle,
               gradient: LinearGradient(
-                  colors: [SLineColors.accentA, SLineColors.mint]),
+                  colors: [SLineColors.accentA, SLineColors.accentB]),
             ),
             child: Container(
               padding: const EdgeInsets.all(2),
@@ -8149,22 +10114,48 @@ class _ChatsPageState extends State<ChatsPage> {
       child: Column(children: [
         GestureDetector(
           onTap: () => _publishStory(),
-          child: Container(
-            width: 60,
-            height: 60,
-            decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                border: Border.all(color: themeCtrl.muted, width: 2)),
-            child: Icon(Icons.add, color: themeCtrl.muted),
-          ),
+          child: Stack(clipBehavior: Clip.none, children: [
+            Container(
+              width: 60,
+              height: 60,
+              decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: themeCtrl.input,
+                  border: Border.all(
+                      color: SLineColors.accentA.withValues(alpha: 0.5),
+                      width: 1.5)),
+              child: Icon(Icons.add_rounded,
+                  color: SLineColors.accentA, size: 28),
+            ),
+            Positioned(
+              right: -2,
+              bottom: -2,
+              child: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: SLineColors.accentA,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: themeCtrl.bg, width: 2),
+                ),
+                child:
+                    const Icon(Icons.add, color: Colors.white, size: 14),
+              ),
+            ),
+          ]),
         ),
         const SizedBox(height: 4),
-        Text('Моя история',
-            style: TextStyle(fontSize: 11, color: themeCtrl.muted)),
+        SizedBox(
+          width: 68,
+          child: Text('Моя история',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 11, color: themeCtrl.muted)),
+        ),
       ]),
     );
   }
-}
 }
 
 
@@ -8202,7 +10193,7 @@ class _StoryRingLoader extends StatelessWidget {
             decoration: const BoxDecoration(
               shape: BoxShape.circle,
               gradient: LinearGradient(
-                  colors: [SLineColors.accentA, SLineColors.mint]),
+                  colors: [SLineColors.accentA, SLineColors.accentB]),
             ),
             child: Container(
               padding: const EdgeInsets.all(2),
@@ -8237,6 +10228,7 @@ class _TgChatListTile extends StatelessWidget {
   final ChatPreview preview;
   final Profile? peer;
   final bool selected;
+  final bool active;
   final bool selectMode;
   final bool muted;
   final bool pinned;
@@ -8245,6 +10237,7 @@ class _TgChatListTile extends StatelessWidget {
     required this.preview,
     required this.peer,
     required this.selected,
+    this.active = false,
     required this.selectMode,
     required this.muted,
     required this.pinned,
@@ -8253,30 +10246,35 @@ class _TgChatListTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = !themeCtrl.light;
     final name = preview.isSaved
         ? 'Избранное'
-        : (peer?.displayName ?? 'Chat');
+        : (peer?.displayName ??
+            (preview.kind == 'channel'
+                ? 'Канал'
+                : preview.kind == 'group'
+                    ? 'Группа'
+                    : 'Чат'));
     final unread = preview.unread;
-    final subtitleColor = isDark
-        ? const Color(0xFF8E8E93)
-        : const Color(0xFF8A8A8E);
-    final nameColor = isDark ? Colors.white : const Color(0xFF000000);
-    final divider = isDark
-        ? const Color(0xFF2C2C2E)
-        : const Color(0xFFE5E5EA);
+    final subtitleColor = themeCtrl.muted;
+    final nameColor = themeCtrl.text;
+    final divider = themeCtrl.line;
     final bg = selected
-        ? (isDark
-            ? const Color(0xFF2C2C2E)
-            : const Color(0xFFE5F1FB))
-        : Colors.transparent;
+        ? SLineColors.accentA.withValues(alpha: isDark ? 0.22 : 0.14)
+        : active
+            ? SLineColors.accentA.withValues(alpha: isDark ? 0.14 : 0.09)
+            : Colors.transparent;
 
-    return ColoredBox(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOut,
       color: bg,
       child: Column(
         children: [
-          SizedBox(
-            height: 76,
+          // Не фиксируем высоту: при крупном системном шрифте
+          // (textScale >= 1.3) контент больше 76 px и даёт RenderFlex overflow.
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 72),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: Row(
@@ -8291,11 +10289,11 @@ class _TgChatListTile extends StatelessWidget {
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: selected
-                              ? const Color(0xFF007AFF)
+                              ? SLineColors.accentA
                               : Colors.transparent,
                           border: Border.all(
                             color: selected
-                                ? const Color(0xFF007AFF)
+                                ? SLineColors.accentA
                                 : subtitleColor,
                             width: 1.6,
                           ),
@@ -8356,9 +10354,9 @@ class _TgChatListTile extends StatelessWidget {
                               Text(
                                 timeLabel,
                                 style: TextStyle(
-                                  fontSize: 14,
+                                  fontSize: 13.5,
                                   color: unread > 0
-                                      ? const Color(0xFF007AFF)
+                                      ? SLineColors.accentA
                                       : subtitleColor,
                                 ),
                               ),
@@ -8396,7 +10394,7 @@ class _TgChatListTile extends StatelessWidget {
                                   decoration: BoxDecoration(
                                     color: muted
                                         ? subtitleColor
-                                        : const Color(0xFF007AFF),
+                                        : SLineColors.accentA,
                                     borderRadius: BorderRadius.circular(10),
                                   ),
                                   child: Text(
@@ -8422,7 +10420,7 @@ class _TgChatListTile extends StatelessWidget {
             ),
           ),
           Padding(
-            padding: const EdgeInsets.only(left: 76),
+            padding: const EdgeInsets.only(left: 78),
             child: Divider(height: 0.5, thickness: 0.5, color: divider),
           ),
         ],
@@ -8454,7 +10452,7 @@ class _TgChatListTile extends StatelessWidget {
       final n = p?.displayName ?? '?';
       return n.isEmpty ? '?' : n[0].toUpperCase();
     }();
-    final color = p?.colorValue ?? const Color(0xFF007AFF);
+    final color = p?.colorValue ?? SLineColors.accentA;
     return Container(
       width: size,
       height: size,
@@ -8527,6 +10525,7 @@ class _SwipeChatRow extends StatefulWidget {
 class _SwipeChatRowState extends State<_SwipeChatRow>
     with SingleTickerProviderStateMixin {
   double dx = 0;
+  bool _pressed = false;
   static const btnW = 88.0;
   static const twoBtns = 176.0;
   /// Порог «далёкого» свайпа — кнопка растягивается на всю ширину
@@ -8569,7 +10568,7 @@ class _SwipeChatRowState extends State<_SwipeChatRow>
                       decoration: BoxDecoration(
                         color: isLight
                             ? Colors.white
-                            : const Color(0xFF2C2C2E),
+                            : themeCtrl.panel,
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: Column(
@@ -8632,7 +10631,7 @@ class _SwipeChatRowState extends State<_SwipeChatRow>
                       decoration: BoxDecoration(
                         color: isLight
                             ? Colors.white
-                            : const Color(0xFF2C2C2E),
+                            : themeCtrl.panel,
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: TextButton(
@@ -8737,13 +10736,17 @@ class _SwipeChatRowState extends State<_SwipeChatRow>
       pinW = (rightReveal - btnW).clamp(0.0, btnW);
     }
 
-    return SizedBox(
-      height: 72,
+    // Высота не фиксирована: ячейка чата (76+ px) выше 72 px
+    // давала BOTTOM OVERFLOWED BY 4.5 PIXELS.
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 72),
       child: Stack(children: [
         if (widget.enabled) ...[
           // LEFT (свайп вправо): Не прочитан + Закрепить
           Positioned.fill(
-            child: Row(children: [
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
               if (unreadW > 0)
                 _actionBtn(
                   const Color(0xFF2A6AF0),
@@ -8771,7 +10774,9 @@ class _SwipeChatRowState extends State<_SwipeChatRow>
           ),
           // RIGHT (свайп влево)
           Positioned.fill(
-            child: Row(children: [
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
               const Spacer(),
               if (widget.isSaved) ...[
                 if (deleteW > 0)
@@ -8840,6 +10845,26 @@ class _SwipeChatRowState extends State<_SwipeChatRow>
             color: bg,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
+              onTapDown: widget.enabled
+                  ? (_) {
+                      if (!_pressed) setState(() => _pressed = true);
+                    }
+                  : null,
+              onTapUp: widget.enabled
+                  ? (_) {
+                      if (_pressed) setState(() => _pressed = false);
+                    }
+                  : null,
+              onTapCancel: widget.enabled
+                  ? () {
+                      if (_pressed) setState(() => _pressed = false);
+                    }
+                  : null,
+              onHorizontalDragStart: widget.enabled
+                  ? (_) {
+                      if (_pressed) setState(() => _pressed = false);
+                    }
+                  : null,
               onHorizontalDragUpdate: widget.enabled
                   ? (d) {
                       setState(() {
@@ -8858,7 +10883,12 @@ class _SwipeChatRowState extends State<_SwipeChatRow>
                   widget.onOpen();
                 }
               },
-              child: SizedBox(height: 72, child: widget.child),
+              child: AnimatedScale(
+                scale: _pressed ? 0.975 : 1.0,
+                duration: const Duration(milliseconds: 110),
+                curve: Curves.easeOut,
+                child: widget.child,
+              ),
             ),
           ),
         ),
@@ -8871,7 +10901,6 @@ class _SwipeChatRowState extends State<_SwipeChatRow>
     return AnimatedContainer(
       duration: const Duration(milliseconds: 40),
       width: width,
-      height: 72,
       color: c,
       child: Material(
         color: Colors.transparent,
@@ -8910,12 +10939,15 @@ class SearchPage extends StatefulWidget {
   final User user;
   final Profile? myProfile;
   final ValueChanged<Profile> onOpenChat;
+  /// Планшет: выбрать канал/группу в правой панели без перехода на весь экран.
+  final ValueChanged<SlEntityInfo>? onPickEntity;
   final bool focusNew;
   const SearchPage(
       {super.key,
       required this.user,
       this.myProfile,
       required this.onOpenChat,
+      this.onPickEntity,
       this.focusNew = false});
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -8924,7 +10956,7 @@ class SearchPage extends StatefulWidget {
 class _SearchPageState extends State<SearchPage> {
   final q = TextEditingController();
   List<Profile> results = [];
-  List<Map<String, dynamic>> channels = [];
+  List<SlEntityInfo> entities = [];
   bool loading = false;
   Timer? deb;
 
@@ -8932,6 +10964,13 @@ class _SearchPageState extends State<SearchPage> {
   void initState() {
     super.initState();
     _load('');
+  }
+
+  @override
+  void dispose() {
+    deb?.cancel();
+    q.dispose();
+    super.dispose();
   }
 
   Future<void> _load(String query) async {
@@ -8953,34 +10992,69 @@ class _SearchPageState extends State<SearchPage> {
         if (mounted) {
           setState(() {
             results = list;
-            channels = [];
+            entities = [];
           });
         }
       } else {
         final list =
             await searchProfiles(query, excludeUid: widget.user.uid);
-        // Публичные каналы по имени/slug
-        final chList = <Map<String, dynamic>>[];
-        try {
-          final cs = await FirebaseDatabase.instance.ref('channels').get();
-          if (cs.exists && cs.value is Map) {
+        // Публичные каналы и группы по названию/username во всех корнях
+        final ent = <SlEntityInfo>[];
+        final seen = <String>{};
+        const roots = <(String, bool)>[
+          ('channels', true),
+          ('groups', false),
+          ('tables/channels', true),
+          ('tables/groups', false),
+        ];
+        for (final r in roots) {
+          try {
+            final cs = await FirebaseDatabase.instance
+                .ref(r.$1)
+                .get()
+                .timeout(const Duration(seconds: 8));
+            if (!cs.exists || cs.value is! Map) continue;
             for (final e in (cs.value as Map).entries) {
               if (e.value is! Map) continue;
               final d = Map<String, dynamic>.from(e.value as Map);
-              if (d['public'] == false) continue;
-              final name = (d['name'] ?? '').toString().toLowerCase();
-              final slug =
-                  (d['slug'] ?? d['username'] ?? '').toString().toLowerCase();
-              if (name.contains(qn) || slug.contains(qn)) {
-                chList.add({...d, 'id': e.key.toString()});
+              final type = (d['type'] ?? d['kind'] ?? '')
+                  .toString()
+                  .toLowerCase();
+              final isChannel = r.$2 || type.contains('channel');
+              if (d['public'] == false ||
+                  d['is_public'] == false ||
+                  d['isPublic'] == false) {
+                continue;
               }
+              final id = e.key.toString();
+              final name = (d['name'] ??
+                      d['title'] ??
+                      d['displayName'] ??
+                      d['display_name'] ??
+                      '')
+                  .toString();
+              final slug = (d['slug'] ?? d['username'] ?? '').toString();
+              if (!name.toLowerCase().contains(qn) &&
+                  !slug.toLowerCase().contains(qn)) {
+                continue;
+              }
+              final chatKey = slEntityIndexKeyFor(id, d, isChannel);
+              if (chatKey.isEmpty) continue;
+              if (!seen.add('${isChannel ? 'c' : 'g'}:$id')) continue;
+              ent.add(SlEntityInfo.fromData(
+                id: id,
+                data: d,
+                isChannel: isChannel,
+                root: r.$1,
+                chatKey: chatKey,
+              ));
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
         if (mounted) {
           setState(() {
             results = list;
-            channels = chList;
+            entities = ent;
           });
         }
       }
@@ -8994,109 +11068,306 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
+  void _openEntity(SlEntityInfo info) {
+    if (widget.onPickEntity != null) {
+      widget.onPickEntity!(info);
+      return;
+    }
+    final uid = widget.user.uid;
+    if (info.isChannel) {
+      Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ChannelScreen(
+          user: widget.user,
+          channelId: info.id,
+          chatKey: info.chatKey,
+          channelName: info.name,
+          avatarUrl: info.avatarUrl,
+          description: info.description,
+          isAdmin: info.adminId == uid || info.ownerId == uid,
+          isPublic: info.isPublic,
+          slug: info.slug,
+        ),
+      ));
+    } else {
+      Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ChatScreen(
+          user: widget.user,
+          peer: info.toProfile(),
+          chatKey: info.chatKey,
+          myProfile: widget.myProfile,
+        ),
+      ));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      extendBody: true,
-      backgroundColor: themeCtrl.bg,
-      appBar: AppBar(
-        title: TextField(
-          controller: q,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'Люди, каналы, @username',
-            border: InputBorder.none,
-            enabledBorder: InputBorder.none,
-            focusedBorder: InputBorder.none,
-            filled: false,
+    return AnimatedBuilder(
+      animation: themeCtrl,
+      builder: (context, _) {
+        return Scaffold(
+          backgroundColor: themeCtrl.bg,
+          body: SafeArea(
+            bottom: false,
+            child: Column(children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 8, 12, 8),
+                child: Row(children: [
+                  IconButton(
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    icon: Icon(Icons.arrow_back_ios_new_rounded,
+                        size: 20, color: themeCtrl.text),
+                  ),
+                  Expanded(
+                    child: Container(
+                      height: 42,
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: themeCtrl.input,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(children: [
+                        Icon(Icons.search_rounded,
+                            size: 19, color: themeCtrl.muted),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: q,
+                            autofocus: true,
+                            style: TextStyle(
+                                color: themeCtrl.text, fontSize: 15.5),
+                            cursorColor: SLineColors.accentA,
+                            decoration: InputDecoration(
+                              hintText: 'Люди, каналы, группы, @username',
+                              hintStyle: TextStyle(
+                                  color: themeCtrl.muted, fontSize: 15),
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              filled: false,
+                              isDense: true,
+                              contentPadding: EdgeInsets.zero,
+                            ),
+                            onChanged: (v) {
+                              deb?.cancel();
+                              deb = Timer(const Duration(milliseconds: 300),
+                                  () => _load(v));
+                              setState(() {});
+                            },
+                          ),
+                        ),
+                        if (q.text.isNotEmpty)
+                          GestureDetector(
+                            onTap: () {
+                              q.clear();
+                              deb?.cancel();
+                              _load('');
+                              setState(() {});
+                            },
+                            child: Icon(Icons.close_rounded,
+                                size: 18, color: themeCtrl.muted),
+                          ),
+                      ]),
+                    ),
+                  ),
+                ]),
+              ),
+              Expanded(
+                child: loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : ListView(
+                        padding: const EdgeInsets.only(top: 4, bottom: 40),
+                        children: [
+                          const _TgSectionLabel('Быстрый доступ'),
+                          _TgCard(
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                onTap: () => widget
+                                    .onOpenChat(Profile.saved(widget.user.uid)),
+                                child: Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(12, 9, 8, 9),
+                                  child: Row(children: [
+                                    Container(
+                                      width: 46,
+                                      height: 46,
+                                      decoration: const BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        gradient: LinearGradient(
+                                            begin: Alignment.topLeft,
+                                            end: Alignment.bottomRight,
+                                            colors: [
+                                              Color(0xFFF7B955),
+                                              Color(0xFFF08A24)
+                                            ]),
+                                      ),
+                                      child: const Icon(Icons.bookmark_rounded,
+                                          color: Colors.white, size: 22),
+                                    ),
+                                    const SizedBox(width: 14),
+                                    Expanded(
+                                      child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text('Избранное',
+                                                style: TextStyle(
+                                                    fontSize: 16,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: themeCtrl.text)),
+                                            const SizedBox(height: 2),
+                                            Text('Заметки и файлы',
+                                                style: TextStyle(
+                                                    fontSize: 13,
+                                                    color: themeCtrl.muted)),
+                                          ]),
+                                    ),
+                                    const _TgChevron(),
+                                  ]),
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (entities.isNotEmpty) ...[
+                            _TgSectionLabel(
+                                'Каналы и группы · ${entities.length}'),
+                            _TgCard(
+                              child: Column(children: [
+                                for (var i = 0; i < entities.length; i++) ...[
+                                  if (i > 0) const _TgRowDivider(indent: 72),
+                                  _entityRow(entities[i]),
+                                ],
+                              ]),
+                            ),
+                          ],
+                          if (results.isNotEmpty) ...[
+                            _TgSectionLabel('Люди · ${results.length}'),
+                            _TgCard(
+                              child: Column(children: [
+                                for (var i = 0; i < results.length; i++) ...[
+                                  if (i > 0) const _TgRowDivider(indent: 72),
+                                  _personRow(results[i]),
+                                ],
+                              ]),
+                            ),
+                          ],
+                          if (entities.isEmpty && results.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.only(top: 48),
+                              child: _TgEmptyState(
+                                icon: Icons.search_off_rounded,
+                                title: 'Ничего не найдено',
+                                subtitle:
+                                    'Попробуйте изменить запрос\nили найти человека по @username',
+                              ),
+                            ),
+                        ],
+                      ),
+              ),
+            ]),
           ),
-          onChanged: (v) {
-            deb?.cancel();
-            deb = Timer(const Duration(milliseconds: 300), () => _load(v));
-          },
+        );
+      },
+    );
+  }
+
+  Widget _entityRow(SlEntityInfo info) {
+    final kindLabel = info.isChannel ? 'канал' : 'группа';
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => _openEntity(info),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+          child: Row(children: [
+            _Avatar(
+                name: info.name,
+                color: SLineColors.accentB,
+                url: info.avatarUrl,
+                size: 46),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(info.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                            color: themeCtrl.text)),
+                    const SizedBox(height: 2),
+                    Text(
+                        info.slug.isNotEmpty
+                            ? '@${info.slug} · $kindLabel'
+                            : kindLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 13, color: themeCtrl.muted)),
+                  ]),
+            ),
+            Icon(
+                info.isChannel
+                    ? Icons.campaign_rounded
+                    : Icons.groups_rounded,
+                size: 18,
+                color: themeCtrl.muted),
+            const SizedBox(width: 2),
+            const _TgChevron(),
+          ]),
         ),
       ),
-      body: loading
-          ? const Center(child: CircularProgressIndicator())
-          : ListView(
-              children: [
-                ListTile(
-                  leading: Container(
-                      width: 48,
-                      height: 48,
-                      decoration: const BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: LinearGradient(colors: [
-                            Color(0xFFF5A623),
-                            Color(0xFFE67E22)
-                          ])),
-                      child:
-                          const Icon(Icons.bookmark, color: Colors.white)),
-                  title: const Text('Избранное'),
-                  onTap: () =>
-                      widget.onOpenChat(Profile.saved(widget.user.uid)),
-                ),
-                if (channels.isNotEmpty) ...[
-                  const Divider(),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                    child: Text('Каналы',
+    );
+  }
+
+  Widget _personRow(Profile p) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => widget.onOpenChat(p),
+        onLongPress: () {
+          Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) =>
+                  ProfilePage(user: widget.user, profile: p, isMe: false)));
+        },
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+          child: Row(children: [
+            _Avatar(
+                name: p.displayName,
+                color: p.colorValue,
+                url: p.avatarUrl,
+                size: 46),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(p.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: themeCtrl.muted)),
-                  ),
-                  ...channels.map((d) {
-                    final id = (d['id'] ?? '').toString();
-                    final name = (d['name'] ?? 'Канал').toString();
-                    final slug =
-                        (d['slug'] ?? d['username'] ?? '').toString();
-                    return ListTile(
-                      leading: _Avatar(
-                          name: name,
-                          color: SLineColors.accentB,
-                          url: d['avatar_url']?.toString()),
-                      title: Text(name),
-                      subtitle: Text(slug.isNotEmpty ? '@$slug' : 'канал'),
-                      trailing: const Icon(Icons.campaign_outlined, size: 18),
-                      onTap: () {
-                        Navigator.of(context).push(MaterialPageRoute(
-                          builder: (_) => ChannelScreen(
-                            user: widget.user,
-                            channelId: id,
-                            channelName: name,
-                            avatarUrl: d['avatar_url']?.toString(),
-                            description: (d['description'] ?? '').toString(),
-                            isAdmin: (d['admin_id'] ?? '') == widget.user.uid,
-                            isPublic: d['public'] != false,
-                            slug: slug,
-                          ),
-                        ));
-                      },
-                    );
-                  }),
-                ],
-                const Divider(),
-                ...results.map((p) => ListTile(
-                      leading: _Avatar(
-                          name: p.displayName,
-                          color: p.colorValue,
-                          url: p.avatarUrl),
-                      title: Text(p.displayName),
-                      subtitle: Text(p.username.isNotEmpty
-                          ? '@${p.username}'
-                          : ''),
-                      onTap: () => widget.onOpenChat(p),
-                      onLongPress: () {
-                        Navigator.of(context).push(MaterialPageRoute(
-                            builder: (_) => ProfilePage(
-                                user: widget.user,
-                                profile: p,
-                                isMe: false)));
-                      },
-                    )),
-              ],
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                            color: themeCtrl.text)),
+                    const SizedBox(height: 2),
+                    Text(
+                        p.username.isNotEmpty
+                            ? '@${p.username}'
+                            : 'в SLine',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 13, color: themeCtrl.muted)),
+                  ]),
             ),
+            const _TgChevron(),
+          ]),
+        ),
+      ),
     );
   }
 }
@@ -9249,68 +11520,98 @@ class _ProfilePageState extends State<ProfilePage> {
       builder: (ctx) => _GiftPickerSheet(uid: widget.user.uid),
     );
     if (id == null || !mounted) return;
-    final price = SLineGifts.priceFor(id);
-    final ok = await SCoin.spend(widget.user.uid, price);
+    final def = SLineGifts.byId(id);
+    if (def == null) return;
+    final uid = widget.user.uid;
+    final peerUid = widget.profile.id;
+    if (peerUid == uid) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Нельзя отправить подарок самому себе')));
+      }
+      return;
+    }
+    final key = dmPairKey(uid, peerUid);
+    final ref = chatMsgsRef(key).push();
+    final instanceId = newGiftInstanceId(uid);
+    final now = DateTime.now();
+    var spent = false;
+    var msgWritten = false;
+    var invWritten = false;
+    // 1) Списываем SCoin (атомарно, только свои средства).
+    final ok = await SCoin.spend(uid, def.cost);
     if (!ok) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Недостаточно SCoin (нужно $price)')),
+          SnackBar(content: Text('Недостаточно SCoin (нужно ${def.cost})')),
         );
       }
       return;
     }
-    final key = dmPairKey(widget.user.uid, widget.profile.id);
+    spent = true;
     try {
-      final ref = chatMsgsRef(key).push();
-      final now = DateTime.now();
-      final mid = ref.key!;
+      // 2) Каноническое сообщение-подарок (веб + мобильные поля).
       await ref.set({
-        'id': mid,
-        'sender_id': widget.user.uid,
-        'receiver_id': widget.profile.id,
-        'content': 'gift:$id',
-        'type': 'gift',
-        'file_url': id,
-        'gift_id': id,
-        'gift_emoji': SLineGifts.emojiFor(id),
-        'gift_name': SLineGifts.labelFor(id),
-        'gift_price': price,
-        'gift_sell': SLineGifts.sellFor(id),
+        'id': ref.key,
+        'sender_id': uid,
+        'receiver_id': peerUid,
+        ...canonicalGiftMessageFields(def, instanceId),
         'created_at': now.toIso8601String(),
         'created_at_ms': now.millisecondsSinceEpoch,
+        'status': 'sent',
       });
+      msgWritten = true;
+      // 3) Подарок в инвентарь получателя (создание разрешено правилами).
       await FirebaseDatabase.instance
-          .ref('user_gifts/${widget.profile.id}/$mid')
-          .set({
-        'id': mid,
-        'gift_id': id,
-        'gift_emoji': SLineGifts.emojiFor(id),
-        'gift_name': SLineGifts.labelFor(id),
-        'gift_price': price,
-        'gift_sell': SLineGifts.sellFor(id),
-        'from_id': widget.user.uid,
-        'visible': true,
-        'created_at': now.toIso8601String(),
-        'created_at_ms': now.millisecondsSinceEpoch,
-      });
-      await ChatListSync.ensureIndexed(
-        myUid: widget.user.uid,
-        chatKey: key,
-        peerUid: widget.profile.id,
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Подарок отправлен')));
-      }
+          .ref('user_gifts/$peerUid/$instanceId')
+          .set(canonicalGiftInventoryRecord(
+        def,
+        instanceId,
+        fromId: uid,
+        fromName: FirebaseAuth.instance.currentUser?.displayName ??
+            FirebaseAuth.instance.currentUser?.email ??
+            'User',
+      ));
+      invWritten = true;
     } catch (e) {
-      // вернуть SCoin при ошибке
-      try {
-        await SCoin.add(widget.user.uid, price);
-      } catch (_) {}
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
+      if (!invWritten) {
+        if (msgWritten) {
+          try {
+            await ref.remove();
+          } catch (_) {}
+        }
+        if (spent) {
+          var res = -1;
+          for (var i = 0; i < 3 && res == -1; i++) {
+            res = await SCoin.claimCredit(
+                uid, def.cost, 'gift_refund_$instanceId');
+            if (res == -1) {
+              await Future.delayed(const Duration(milliseconds: 180));
+            }
+          }
+          if (res == -1 && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                content: Text(
+                    'Не удалось вернуть SCoin — проверьте баланс позже')));
+          }
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('$e')));
+        }
+        return;
       }
+    }
+    try {
+      await ChatListSync.ensureIndexed(
+        myUid: uid,
+        chatKey: key,
+        peerUid: peerUid,
+      );
+    } catch (_) {}
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Подарок отправлен: ${def.emoji} ${def.title}')));
     }
   }
 
@@ -9365,10 +11666,9 @@ class _ProfilePageState extends State<ProfilePage> {
                         end: Alignment.bottomRight,
                         colors: [
                           p.colorValue.withValues(alpha: 0.95),
-                          SLineColors.accentB.withValues(alpha: 0.8),
-                          themeCtrl.bg,
+                          SLineColors.accentA,
+                          SLineColors.accentB,
                         ],
-                        stops: const [0.0, 0.55, 1.0],
                       ),
                     ),
                   ),
@@ -9436,36 +11736,36 @@ class _ProfilePageState extends State<ProfilePage> {
                         fontSize: 14, color: themeCtrl.muted)),
               const SizedBox(height: 16),
               if (!widget.isMe) ...[
-                  // Кнопки как на вебе: Звонок | Видео | Ещё
+                  // Кнопки как в Telegram: круглые иконки с подписями
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Expanded(
-                          child: _ProfileActionChip(
-                            icon: Icons.call,
-                            label: 'Звонок',
-                            onTap: () => _startCall(audioOnly: true),
-                          ),
+                        _ProfileActionChip(
+                          icon: Icons.call_rounded,
+                          label: 'Звонок',
+                          onTap: () => _startCall(audioOnly: true),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: _ProfileActionChip(
-                            icon: Icons.videocam,
-                            label: 'Видео',
-                            onTap: () => _startCall(audioOnly: false),
-                          ),
+                        const SizedBox(width: 30),
+                        _ProfileActionChip(
+                          icon: Icons.videocam_rounded,
+                          label: 'Видео',
+                          onTap: () => _startCall(audioOnly: false),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: _ProfileActionChip(
-                            icon: Icons.more_horiz,
-                            label: 'Ещё',
-                            onTap: () {
-                              showModalBottomSheet(
-                                context: context,
-                                backgroundColor: themeCtrl.hover,
-                                builder: (ctx) => SafeArea(
+                        const SizedBox(width: 30),
+                        _ProfileActionChip(
+                          icon: Icons.more_horiz_rounded,
+                          label: 'Ещё',
+                          onTap: () {
+                            showModalBottomSheet(
+                              context: context,
+                              backgroundColor: themeCtrl.panel,
+                              shape: const RoundedRectangleBorder(
+                                borderRadius: BorderRadius.vertical(
+                                    top: Radius.circular(18)),
+                              ),
+                              builder: (ctx) => SafeArea(
                                   child: Wrap(children: [
                                     ListTile(
                                       leading: const Icon(Icons.chat),
@@ -9516,7 +11816,6 @@ class _ProfilePageState extends State<ProfilePage> {
                               );
                             },
                           ),
-                        ),
                       ],
                     ),
                   ),
@@ -9539,8 +11838,9 @@ class _ProfilePageState extends State<ProfilePage> {
                                       )));
                         },
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF3B82F6),
+                          backgroundColor: SLineColors.accentA,
                           foregroundColor: Colors.white,
+                          elevation: 0,
                           shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(14)),
                         ),
@@ -9570,59 +11870,66 @@ class _ProfilePageState extends State<ProfilePage> {
                     ),
                 ],
                 // Info block
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: themeCtrl.panel,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: themeCtrl.line),
-                    ),
+                const _TgSectionLabel('Информация'),
+                _TgCard(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (p.username.isNotEmpty) ...[
-                          Text('имя пользователя',
-                              style: TextStyle(
-                                  fontSize: 12, color: themeCtrl.muted)),
-                          const SizedBox(height: 2),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8, bottom: 2),
+                            child: Text('Имя пользователя',
+                                style: TextStyle(
+                                    fontSize: 12.5, color: themeCtrl.muted)),
+                          ),
                           Text('@${p.username}',
                               style: TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w600,
                                   color: themeCtrl.text)),
-                          if ((p.bio ?? '').isNotEmpty || widget.isMe)
-                            Divider(height: 24, color: themeCtrl.line),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child:
+                                Divider(height: 1, color: themeCtrl.line),
+                          ),
                         ],
-                        Text('о себе',
-                            style: TextStyle(
-                                fontSize: 12, color: themeCtrl.muted)),
-                        const SizedBox(height: 2),
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8, bottom: 2),
+                          child: Text('О себе',
+                              style: TextStyle(
+                                  fontSize: 12.5, color: themeCtrl.muted)),
+                        ),
                         if (widget.isMe)
                           TextField(
                             controller: bioC,
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               hintText: 'Не указано',
+                              hintStyle: TextStyle(color: themeCtrl.muted),
                               border: InputBorder.none,
                               enabledBorder: InputBorder.none,
                               focusedBorder: InputBorder.none,
                               filled: false,
-                              contentPadding: EdgeInsets.zero,
+                              isDense: true,
+                              contentPadding:
+                                  const EdgeInsets.symmetric(vertical: 6),
                             ),
                             maxLines: 3,
                             style: TextStyle(
                                 fontSize: 15, color: themeCtrl.text),
                           )
                         else
-                          Text(
-                            (p.bio ?? '').isEmpty ? 'Не указано' : p.bio!,
-                            style: TextStyle(
-                                fontSize: 15,
-                                color: (p.bio ?? '').isEmpty
-                                    ? themeCtrl.muted
-                                    : themeCtrl.text),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2, bottom: 10),
+                            child: Text(
+                              (p.bio ?? '').isEmpty ? 'Не указано' : p.bio!,
+                              style: TextStyle(
+                                  fontSize: 15,
+                                  color: (p.bio ?? '').isEmpty
+                                      ? themeCtrl.muted
+                                      : themeCtrl.text),
+                            ),
                           ),
                       ],
                     ),
@@ -9634,51 +11941,53 @@ class _ProfilePageState extends State<ProfilePage> {
                   myUid: widget.user.uid,
                 ),
                 if (widget.isMe) ...[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                    child: TextButton.icon(
-                      onPressed: _pickAvatar,
-                      icon: const Icon(Icons.photo_library_outlined),
-                      label: const Text('Аватар из галереи'),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: TextField(
-                        controller: nameC,
-                        decoration:
-                            const InputDecoration(labelText: 'Имя')),
-                  ),
-                  const SizedBox(height: 12),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: TextField(
-                        controller: avatarC,
-                        decoration: const InputDecoration(
-                            labelText: 'URL аватарки',
-                            hintText: 'https://...'),
-                        onChanged: (_) => setState(() {})),
-                  ),
-                  const SizedBox(height: 20),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: SizedBox(
-                      width: double.infinity,
-                      height: 48,
-                      child: ElevatedButton(
-                        onPressed: saving ? null : _save,
-                        style: ElevatedButton.styleFrom(
-                            backgroundColor: SLineColors.accentA,
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(14))),
-                        child: saving
-                            ? const SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: Colors.white))
-                            : const Text('Сохранить'),
+                  const _TgSectionLabel('Редактировать профиль'),
+                  _TgCard(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          TextButton.icon(
+                            onPressed: _pickAvatar,
+                            icon: const Icon(Icons.photo_library_outlined),
+                            label: const Text('Аватар из галереи'),
+                          ),
+                          const SizedBox(height: 4),
+                          TextField(
+                              controller: nameC,
+                              decoration: const InputDecoration(
+                                  labelText: 'Имя')),
+                          const SizedBox(height: 12),
+                          TextField(
+                              controller: avatarC,
+                              decoration: const InputDecoration(
+                                  labelText: 'URL аватарки',
+                                  hintText: 'https://...'),
+                              onChanged: (_) => setState(() {})),
+                          const SizedBox(height: 16),
+                          SizedBox(
+                            height: 48,
+                            child: ElevatedButton(
+                              onPressed: saving ? null : _save,
+                              style: ElevatedButton.styleFrom(
+                                  backgroundColor: SLineColors.accentA,
+                                  foregroundColor: Colors.white,
+                                  elevation: 0,
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius:
+                                          BorderRadius.circular(12))),
+                              child: saving
+                                  ? const SizedBox(
+                                      width: 20,
+                                      height: 20,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: Colors.white))
+                                  : const Text('Сохранить'),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -9700,25 +12009,29 @@ class _ProfileActionChip extends StatelessWidget {
       {required this.icon, required this.label, required this.onTap});
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: themeCtrl.input,
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Column(children: [
-            Icon(icon, color: SLineColors.accentA, size: 22),
-            const SizedBox(height: 4),
-            Text(label,
-                style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: themeCtrl.text)),
-          ]),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Material(
+          color: SLineColors.accentA.withValues(alpha: 0.12),
+          shape: const CircleBorder(),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onTap,
+            child: SizedBox(
+              width: 46,
+              height: 46,
+              child: Icon(icon, color: SLineColors.accentA, size: 22),
+            ),
+          ),
         ),
-      ),
+        const SizedBox(height: 6),
+        Text(label,
+            style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: SLineColors.accentA)),
+      ],
     );
   }
 }
@@ -9745,8 +12058,22 @@ class _ProfileMediaGiftsTabsState extends State<_ProfileMediaGiftsTabs> {
     _loadGifts();
   }
 
+  static int _giftTimeMs(Map<String, dynamic> g) {
+    for (final k in const ['created_at_ms', 'created_at', 'createdAt']) {
+      final v = g[k];
+      if (v is num) return v.toInt();
+      if (v is String) {
+        final n = int.tryParse(v);
+        if (n != null) return n > 1000000000000 ? n : n * 1000;
+        final dt = DateTime.tryParse(v);
+        if (dt != null) return dt.millisecondsSinceEpoch;
+      }
+    }
+    return 0;
+  }
+
   Future<void> _loadGifts() async {
-    setState(() => loadingGifts = true);
+    if (mounted) setState(() => loadingGifts = true);
     try {
       final snap = await FirebaseDatabase.instance
           .ref('user_gifts/${widget.profileId}')
@@ -9758,15 +12085,11 @@ class _ProfileMediaGiftsTabsState extends State<_ProfileMediaGiftsTabs> {
           if (e.value is Map) {
             final g = Map<String, dynamic>.from(e.value as Map);
             g['id'] = e.key;
-            if (g['visible'] != false) list.add(g);
+            list.add(g);
           }
         }
       }
-      list.sort((a, b) {
-        final am = (a['created_at_ms'] as num?)?.toInt() ?? 0;
-        final bm = (b['created_at_ms'] as num?)?.toInt() ?? 0;
-        return bm.compareTo(am);
-      });
+      list.sort((a, b) => _giftTimeMs(b).compareTo(_giftTimeMs(a)));
       if (mounted) {
         setState(() {
           gifts = list;
@@ -9778,8 +12101,54 @@ class _ProfileMediaGiftsTabsState extends State<_ProfileMediaGiftsTabs> {
     }
   }
 
+  Future<void> _manageGift(Map<String, dynamic> g) async {
+    final instanceId = (g['id'] ?? '').toString();
+    final info = giftInfoFromInventoryRecord(instanceId, g);
+    final visible = g['visible'] != false;
+    final act = await showDialog<String>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: Text('${info.emoji} ${info.title}'),
+        content: Text(
+            'Продать системе за ${info.refund} SCoin (подарок исчезнет из профиля) '
+            'или ${visible ? 'скрыть' : 'показать'} в профиле?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(d),
+              child: const Text('Отмена')),
+          TextButton(
+              onPressed: () => Navigator.pop(d, 'hide'),
+              child: Text(visible ? 'Скрыть' : 'Показать')),
+          TextButton(
+              onPressed: () => Navigator.pop(d, 'sell'),
+              child: Text('Продать ${info.refund} SCoin')),
+        ],
+      ),
+    );
+    if (act == 'sell') {
+      final refund = await sellOwnedGiftMobile(widget.myUid, instanceId);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(refund == null
+              ? 'Не удалось продать подарок (возможно, он уже продан)'
+              : 'Продано за $refund SCoin')));
+      await _loadGifts();
+    } else if (act == 'hide') {
+      try {
+        await FirebaseDatabase.instance
+            .ref('user_gifts/${widget.myUid}/$instanceId/visible')
+            .set(!visible);
+      } catch (_) {}
+      await _loadGifts();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final isMine = widget.profileId == widget.myUid;
+    final visibleGifts = isMine
+        ? gifts
+        : gifts.where((g) => g['visible'] != false).toList(growable: false);
     return Column(
       children: [
         Padding(
@@ -9789,6 +12158,7 @@ class _ProfileMediaGiftsTabsState extends State<_ProfileMediaGiftsTabs> {
               Expanded(
                 child: InkWell(
                   onTap: () => setState(() => tab = i),
+                  borderRadius: BorderRadius.circular(10),
                   child: Container(
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     decoration: BoxDecoration(
@@ -9839,7 +12209,7 @@ class _ProfileMediaGiftsTabsState extends State<_ProfileMediaGiftsTabs> {
                   padding: EdgeInsets.all(24),
                   child: Center(
                       child: CircularProgressIndicator(strokeWidth: 2)))
-              : gifts.isEmpty
+              : visibleGifts.isEmpty
                   ? Padding(
                       padding: const EdgeInsets.all(24),
                       child: Text('Пока нет подарков',
@@ -9851,72 +12221,63 @@ class _ProfileMediaGiftsTabsState extends State<_ProfileMediaGiftsTabs> {
                       child: GridView.builder(
                         shrinkWrap: true,
                         physics: const NeverScrollableScrollPhysics(),
-                        itemCount: gifts.length,
+                        itemCount: visibleGifts.length,
                         gridDelegate:
                             const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 4,
-                          mainAxisSpacing: 8,
-                          crossAxisSpacing: 8,
+                          crossAxisCount: 3,
+                          mainAxisSpacing: 10,
+                          crossAxisSpacing: 10,
+                          childAspectRatio: 0.92,
                         ),
                         itemBuilder: (_, i) {
-                          final g = gifts[i];
-                          final eid = (g['gift_id'] ?? '').toString();
-                          final em = (g['gift_emoji'] ??
-                                  SLineGifts.emojiFor(eid))
-                              .toString();
-                          final isMine =
-                              widget.profileId == widget.myUid;
-                          return InkWell(
-                            onTap: isMine
-                                ? () async {
-                                    final sell =
-                                        (g['gift_sell'] as num?)?.toInt() ??
-                                            SLineGifts.sellFor(eid);
-                                    final act = await showDialog<String>(
-                                      context: context,
-                                      builder: (d) => AlertDialog(
-                                        title: Text('$em Подарок'),
-                                        content: Text(
-                                            'Продать за $sell SL или скрыть?'),
-                                        actions: [
-                                          TextButton(
-                                              onPressed: () =>
-                                                  Navigator.pop(d, 'hide'),
-                                              child: const Text('Скрыть')),
-                                          TextButton(
-                                              onPressed: () =>
-                                                  Navigator.pop(d, 'sell'),
-                                              child: Text(
-                                                  'Продать $sell SL')),
-                                        ],
-                                      ),
-                                    );
-                                    if (act == 'sell') {
-                                      await SCoin.add(
-                                          widget.myUid, sell);
-                                      await FirebaseDatabase.instance
-                                          .ref(
-                                              'user_gifts/${widget.myUid}/${g['id']}')
-                                          .remove();
-                                      _loadGifts();
-                                    } else if (act == 'hide') {
-                                      await FirebaseDatabase.instance
-                                          .ref(
-                                              'user_gifts/${widget.myUid}/${g['id']}/visible')
-                                          .set(false);
-                                      _loadGifts();
-                                    }
-                                  }
-                                : null,
-                            borderRadius: BorderRadius.circular(12),
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: themeCtrl.input,
-                                borderRadius: BorderRadius.circular(12),
+                          final g = visibleGifts[i];
+                          final instanceId = (g['id'] ?? '').toString();
+                          final info =
+                              giftInfoFromInventoryRecord(instanceId, g);
+                          final hidden = g['visible'] == false;
+                          return Opacity(
+                            opacity: hidden ? 0.48 : 1,
+                            child: InkWell(
+                              onTap: isMine ? () => _manageGift(g) : null,
+                              borderRadius: BorderRadius.circular(16),
+                              child: Container(
+                                padding: const EdgeInsets.all(6),
+                                decoration: BoxDecoration(
+                                  color: themeCtrl.input,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: info.collectible
+                                        ? SLineColors.accentA
+                                            .withValues(alpha: 0.45)
+                                        : themeCtrl.line,
+                                  ),
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Text(info.emoji,
+                                        style: const TextStyle(fontSize: 32)),
+                                    const SizedBox(height: 4),
+                                    Text(info.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: themeCtrl.text)),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      hidden
+                                          ? 'скрыт'
+                                          : '${info.refund} SCoin',
+                                      style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w600,
+                                          color: themeCtrl.muted),
+                                    ),
+                                  ],
+                                ),
                               ),
-                              alignment: Alignment.center,
-                              child: Text(em,
-                                  style: const TextStyle(fontSize: 28)),
                             ),
                           );
                         },
@@ -9936,6 +12297,8 @@ class _GiftPickerSheet extends StatefulWidget {
 
 class _GiftPickerSheetState extends State<_GiftPickerSheet> {
   int bal = 0;
+  int tab = 0;
+  bool loading = true;
 
   @override
   void initState() {
@@ -9946,17 +12309,34 @@ class _GiftPickerSheetState extends State<_GiftPickerSheet> {
   Future<void> _load() async {
     await SCoin.ensureStarter(widget.uid);
     final b = await SCoin.balance(widget.uid);
-    if (mounted) setState(() => bal = b);
+    if (mounted) {
+      setState(() {
+        bal = b;
+        loading = false;
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final items = tab == 0 ? SLineGifts.regular : SLineGifts.collectible;
+    final maxH = MediaQuery.of(context).size.height * 0.72;
     return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Row(
-            children: [
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxH),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+              width: 38,
+              height: 4,
+              decoration: BoxDecoration(
+                color: themeCtrl.muted.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(children: [
               Text('Подарок',
                   style: TextStyle(
                       fontSize: 18,
@@ -9970,85 +12350,582 @@ class _GiftPickerSheetState extends State<_GiftPickerSheet> {
                   color: SLineColors.accentA.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(20),
                 ),
-                child: Text('$bal SL',
+                child: Text('$bal SCoin',
                     style: const TextStyle(
                         fontWeight: FontWeight.w700,
                         color: SLineColors.accentA)),
               ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          GridView.count(
-            shrinkWrap: true,
-            crossAxisCount: 4,
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            children: [
-              for (final g in SLineGifts.items)
-                InkWell(
-                  onTap: () {
-                    if (bal < g.$4) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                            content: Text(
-                                'Нужно ${g.$4} SL, у вас $bal')),
-                      );
-                      return;
-                    }
-                    Navigator.pop(context, g.$1);
-                  },
-                  borderRadius: BorderRadius.circular(14),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: themeCtrl.input,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                          color: bal >= g.$4
-                              ? themeCtrl.line
-                              : themeCtrl.muted.withValues(alpha: 0.3)),
-                    ),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(g.$2, style: const TextStyle(fontSize: 28)),
-                        const SizedBox(height: 2),
-                        Text(g.$3,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                fontSize: 10, color: themeCtrl.muted)),
-                        Text('${g.$4} SL',
-                            style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: bal >= g.$4
-                                    ? SLineColors.accentA
-                                    : themeCtrl.muted)),
-                      ],
-                    ),
+            ]),
+            const SizedBox(height: 10),
+            Row(children: [
+              Expanded(child: _tabBtn('Обычные', 0)),
+              const SizedBox(width: 8),
+              Expanded(child: _tabBtn('Коллекционные', 1)),
+            ]),
+            const SizedBox(height: 10),
+            if (loading)
+              const Padding(
+                padding: EdgeInsets.all(28),
+                child: Center(
+                    child: CircularProgressIndicator(strokeWidth: 2)),
+              )
+            else
+              Flexible(
+                child: GridView.builder(
+                  shrinkWrap: true,
+                  itemCount: items.length,
+                  gridDelegate:
+                      const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 4,
+                    mainAxisSpacing: 10,
+                    crossAxisSpacing: 10,
+                    childAspectRatio: 0.86,
                   ),
+                  itemBuilder: (_, i) {
+                    final g = items[i];
+                    final can = bal >= g.cost;
+                    return InkWell(
+                      onTap: () {
+                        if (!can) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                                content: Text(
+                                    'Нужно ${g.cost} SCoin, у вас $bal')),
+                          );
+                          return;
+                        }
+                        Navigator.pop(context, g.id);
+                      },
+                      borderRadius: BorderRadius.circular(14),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: themeCtrl.input,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: g.collectible
+                                ? SLineColors.accentA
+                                    .withValues(alpha: can ? 0.6 : 0.25)
+                                : (can
+                                    ? themeCtrl.line
+                                    : themeCtrl.muted.withValues(alpha: 0.3)),
+                          ),
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(g.emoji,
+                                style: const TextStyle(fontSize: 28)),
+                            const SizedBox(height: 2),
+                            Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 4),
+                              child: Text(g.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w600,
+                                      color: themeCtrl.text)),
+                            ),
+                            const SizedBox(height: 2),
+                            Text('${g.cost} SCoin',
+                                style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: can
+                                        ? SLineColors.accentA
+                                        : themeCtrl.muted)),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 ),
-            ],
-          ),
-          const SizedBox(height: 8),
-        ]),
+              ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _tabBtn(String label, int idx) {
+    final on = tab == idx;
+    return InkWell(
+      onTap: () => setState(() => tab = idx),
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: on
+              ? SLineColors.accentA.withValues(alpha: 0.16)
+              : themeCtrl.input,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+              color: on ? SLineColors.accentA : themeCtrl.line),
+        ),
+        child: Text(label,
+            style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: on ? SLineColors.accentA : themeCtrl.muted)),
       ),
     );
   }
 }
 
 // ── chat ────────────────────────────────────────────────────
+/// Планшет: двухпанельная раскладка (список слева + выбранный раздел справа).
+class _SLineTabletSplit extends StatelessWidget {
+  final Widget list;
+  final Widget right;
+  const _SLineTabletSplit({required this.list, required this.right});
+  @override
+  Widget build(BuildContext context) {
+    final listW = slineTabletListWidth(MediaQuery.sizeOf(context));
+    return AnimatedBuilder(
+      animation: themeCtrl,
+      builder: (_, __) => Row(
+        children: [
+          SizedBox(
+            width: listW,
+            child: Material(color: themeCtrl.bg, child: list),
+          ),
+          VerticalDivider(
+            width: 1,
+            thickness: 1,
+            color: themeCtrl.muted.withValues(alpha: 0.2),
+          ),
+          Expanded(
+            child: ClipRect(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 260),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                layoutBuilder: (current, previous) => Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ...previous,
+                    if (current != null) current,
+                  ],
+                ),
+                transitionBuilder: (child, anim) {
+                  final slide = Tween<Offset>(
+                    begin: const Offset(0.03, 0),
+                    end: Offset.zero,
+                  ).animate(anim);
+                  return FadeTransition(
+                    opacity: anim,
+                    child: SlideTransition(position: slide, child: child),
+                  );
+                },
+                child: right,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Что открыто в правой панели планшета (контакты/настройки/поиск).
+class _SLineTabletTarget {
+  final String kind; // dm | saved | group | channel | profile
+  final String chatKey;
+  final Profile? peer;
+  final String? entityIdHint;
+  const _SLineTabletTarget({
+    required this.kind,
+    this.chatKey = '',
+    this.peer,
+    this.entityIdHint,
+  });
+  bool get isProfile => kind == 'profile';
+
+  factory _SLineTabletTarget.dm(Profile p, String myUid) {
+    if (p.isSaved || p.id == myUid) {
+      return _SLineTabletTarget(
+        kind: 'saved',
+        chatKey: dmPairKey(myUid, myUid),
+        peer: Profile.saved(myUid),
+        entityIdHint: myUid,
+      );
+    }
+    return _SLineTabletTarget(
+      kind: 'dm',
+      chatKey: dmPairKey(myUid, p.id),
+      peer: p,
+      entityIdHint: p.id,
+    );
+  }
+
+  factory _SLineTabletTarget.entity(SlEntityInfo info) => _SLineTabletTarget(
+        kind: info.kind,
+        chatKey: info.chatKey,
+        peer: info.toProfile(),
+        entityIdHint: info.id,
+      );
+
+  factory _SLineTabletTarget.profile(Profile p) =>
+      _SLineTabletTarget(kind: 'profile', peer: p);
+}
+
+/// Планшет: правая панель без выбранного элемента.
+class _TabletEmptyPane extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  const _TabletEmptyPane({
+    super.key,
+    this.title = 'Выберите чат',
+    this.subtitle =
+        'Список чатов всегда слева — выберите собеседника,\nгруппу или канал',
+    this.icon = Icons.chat_bubble_outline_rounded,
+  });
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: themeCtrl,
+      builder: (_, __) {
+        final light = themeCtrl.light;
+        return ColoredBox(
+          color: themeCtrl.bg,
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 92,
+                    height: 92,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: light
+                            ? const [Color(0xFFE3F2FD), Color(0xFFD2E8FA)]
+                            : const [Color(0xFF1C2C3E), Color(0xFF142030)],
+                      ),
+                    ),
+                    child: Icon(
+                      icon,
+                      size: 38,
+                      color: SLineColors.accentA.withValues(alpha: 0.9),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 19,
+                      fontWeight: FontWeight.w700,
+                      color: themeCtrl.text,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    subtitle,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      height: 1.4,
+                      color: themeCtrl.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Планшет: правая панель для чата/группы/канала. Определяет тип сущности
+/// через slResolveEntity (важно для веб-каналов с ключом g_...) и открывает
+/// ChannelScreen или ChatScreen во встроенном режиме.
+class _TabletChatPane extends StatefulWidget {
+  final User user;
+  final Profile? myProfile;
+  final String chatKey;
+  final Profile? peer;
+  final String? kindHint; // dm | saved | group | channel
+  final String? entityIdHint;
+  const _TabletChatPane({
+    super.key,
+    required this.user,
+    this.myProfile,
+    required this.chatKey,
+    this.peer,
+    this.kindHint,
+    this.entityIdHint,
+  });
+  @override
+  State<_TabletChatPane> createState() => _TabletChatPaneState();
+}
+
+class _TabletChatPaneState extends State<_TabletChatPane> {
+  String? _kind;
+  Profile? _peer;
+  SlEntityInfo? _info;
+  bool _resolving = false;
+
+  bool get _looksEntity {
+    final k = widget.chatKey;
+    return k.startsWith('c_') ||
+        k.startsWith('g_') ||
+        widget.kindHint == 'channel' ||
+        widget.kindHint == 'group';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _kind = widget.kindHint;
+    _peer = widget.peer;
+    if (_looksEntity) {
+      if (_kind == null) _resolving = true;
+      _resolve();
+    } else {
+      _kind ??= (widget.peer?.isSaved ?? false) ? 'saved' : 'dm';
+    }
+  }
+
+  Future<void> _resolve() async {
+    final info = await slResolveEntity(widget.chatKey,
+        entityIdHint: widget.entityIdHint ?? widget.peer?.id);
+    if (!mounted) return;
+    setState(() {
+      _resolving = false;
+      if (info != null) {
+        _info = info;
+        _kind = info.kind;
+        _peer = info.toProfile();
+      } else {
+        _kind ??= widget.chatKey.startsWith('c_')
+            ? 'channel'
+            : (widget.chatKey.startsWith('g_') ? 'group' : null);
+        _kind ??= (widget.peer?.isSaved ?? false) ? 'saved' : 'dm';
+        _peer ??= Profile(
+          id: widget.chatKey,
+          firstName:
+              _kind == 'channel' ? 'Канал' : (_kind == 'group' ? 'Группа' : 'User'),
+          username:
+              _kind == 'channel' ? 'channel' : (_kind == 'group' ? 'group' : ''),
+          color: '#6D5DF6',
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_resolving && _kind == null) {
+      return AnimatedBuilder(
+        animation: themeCtrl,
+        builder: (_, __) => ColoredBox(
+          color: themeCtrl.bg,
+          child: const Center(
+            child: SizedBox(
+              width: 26,
+              height: 26,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ),
+        ),
+      );
+    }
+    final kind = _kind ?? 'dm';
+    final peer = _peer ?? widget.peer;
+    if (kind == 'channel') {
+      final id = _info?.id ??
+          (widget.entityIdHint != null && widget.entityIdHint!.isNotEmpty
+              ? widget.entityIdHint!
+              : (widget.chatKey.startsWith('c_') ||
+                      widget.chatKey.startsWith('g_')
+                  ? widget.chatKey.substring(2)
+                  : widget.chatKey));
+      return _TabletChannelPane(
+        user: widget.user,
+        chatKey: widget.chatKey,
+        channelId: id,
+        fallbackName: peer?.displayName ?? 'Канал',
+        avatarUrl: peer?.avatarUrl,
+      );
+    }
+    final p = kind == 'saved'
+        ? Profile.saved(widget.user.uid)
+        : (peer ??
+            Profile(
+                id: widget.chatKey,
+                firstName: 'User',
+                username: 'user'));
+    return ChatScreen(
+      user: widget.user,
+      peer: p,
+      chatKey: widget.chatKey,
+      myProfile: widget.myProfile,
+      embedded: true,
+    );
+  }
+}
+
+/// Планшет: правая панель канала — подгружает данные канала и открывает
+/// ChannelScreen во встроенном режиме (без кнопки «назад» и свайпа).
+class _TabletChannelPane extends StatefulWidget {
+  final User user;
+  final String channelId;
+  final String chatKey;
+  final String fallbackName;
+  final String? avatarUrl;
+  const _TabletChannelPane({
+    super.key,
+    required this.user,
+    required this.channelId,
+    required this.chatKey,
+    required this.fallbackName,
+    this.avatarUrl,
+  });
+  @override
+  State<_TabletChannelPane> createState() => _TabletChannelPaneState();
+}
+
+class _TabletChannelPaneState extends State<_TabletChannelPane> {
+  bool _loading = true;
+  bool _isAdmin = false;
+  bool _isPublic = true;
+  String _name = '';
+  String _slug = '';
+  String _desc = '';
+  String? _avatar;
+  String _entityId = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    var isAdmin = false;
+    var isPublic = true;
+    var slug = '';
+    var desc = '';
+    var name = widget.fallbackName;
+    var avatar = widget.avatarUrl;
+    var entityId = widget.channelId;
+    try {
+      final info = await slResolveEntity(widget.chatKey,
+              entityIdHint: widget.channelId)
+          .timeout(const Duration(seconds: 10));
+      if (info != null) {
+        if (info.id.isNotEmpty) entityId = info.id;
+        isAdmin = info.adminId == widget.user.uid ||
+            info.ownerId == widget.user.uid;
+        slug = info.slug;
+        desc = info.description;
+        isPublic = info.isPublic;
+        if (info.name.trim().isNotEmpty) name = info.name;
+        if (info.avatarUrl != null && info.avatarUrl!.trim().isNotEmpty) {
+          avatar = info.avatarUrl;
+        }
+      } else {
+        final id = widget.channelId;
+        try {
+          final cs = await FirebaseDatabase.instance
+              .ref('channels/$id')
+              .get()
+              .timeout(const Duration(seconds: 8));
+          if (cs.exists && cs.value is Map) {
+            final d = Map<String, dynamic>.from(cs.value as Map);
+            isAdmin = (d['admin_id'] ?? d['owner_id'] ?? '').toString() ==
+                widget.user.uid;
+            slug = (d['slug'] ?? d['username'] ?? '').toString();
+            desc = (d['description'] ?? '').toString();
+            isPublic = d['public'] != false && d['is_public'] != false;
+            final n = (d['name'] ?? d['title'] ?? '').toString().trim();
+            if (n.isNotEmpty) name = n;
+            final av =
+                (d['avatar_url'] ?? d['avatar'] ?? '').toString().trim();
+            if (av.isNotEmpty) avatar = av;
+          }
+        } catch (_) {}
+      }
+      try {
+        final ms = await FirebaseDatabase.instance
+            .ref('channel_members/$entityId/${widget.user.uid}')
+            .get()
+            .timeout(const Duration(seconds: 6));
+        if (ms.exists && ms.value is Map) {
+          final role = (ms.value as Map)['role']?.toString() ?? '';
+          if (role == 'admin' || role == 'owner') isAdmin = true;
+        }
+      } catch (_) {}
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _isAdmin = isAdmin;
+      _isPublic = isPublic;
+      _slug = slug;
+      _desc = desc;
+      _name = name.isNotEmpty ? name : widget.fallbackName;
+      _avatar = avatar;
+      _entityId = entityId;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return AnimatedBuilder(
+        animation: themeCtrl,
+        builder: (_, __) => ColoredBox(
+          color: themeCtrl.bg,
+          child: const Center(
+            child: SizedBox(
+              width: 26,
+              height: 26,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          ),
+        ),
+      );
+    }
+    return ChannelScreen(
+      user: widget.user,
+      channelId: _entityId.isNotEmpty ? _entityId : widget.channelId,
+      chatKey: widget.chatKey,
+      channelName: _name,
+      avatarUrl: _avatar,
+      description: _desc,
+      isAdmin: _isAdmin,
+      isPublic: _isPublic,
+      slug: _slug,
+      embedded: true,
+    );
+  }
+}
+
 class ChatScreen extends StatefulWidget {
   final User user;
   final Profile peer;
   final String chatKey;
   final Profile? myProfile;
+  /// Встроенный режим (правая панель планшета): без кнопки «назад» и
+  /// свайпа-закрытия всего чата.
+  final bool embedded;
   const ChatScreen(
       {super.key,
       required this.user,
       required this.peer,
       required this.chatKey,
-      this.myProfile});
+      this.myProfile,
+      this.embedded = false});
   @override
   State<ChatScreen> createState() => _ChatScreenState();
 }
@@ -10062,6 +12939,7 @@ class _ChatScreenState extends State<ChatScreen> {
   StreamSubscription? sub;
   StreamSubscription? typingSub;
   bool sending = false;
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _uploadSnack;
   bool recording = false;
   bool recordingLocked = false;
   bool recordingCancelZone = false;
@@ -10089,6 +12967,11 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _selecting = false;
   final Set<String> _selectedMsgIds = {};
   final Map<String, GlobalKey> _msgKeys = {};
+  /// Разрешённая сущность группы/канала для этого чата (веб-ключи g_...).
+  SlEntityInfo? _entityInfo;
+  /// Кэш профилей авторов сообщений в группе (аватар + имя у входящих).
+  final Map<String, Profile> _senderProfiles = {};
+  final Set<String> _senderLoading = {};
   final AudioRecorder _recorder = AudioRecorder();
   final AudioPlayer _player = AudioPlayer();
   String? playingId;
@@ -10147,6 +13030,7 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     });
     _checkContact();
+    _resolveEntity();
     sub = chatMsgsRef(widget.chatKey).limitToLast(200).onValue.listen((ev) {
       final list = <ChatMessage>[];
       if (ev.snapshot.exists && ev.snapshot.value is Map) {
@@ -10166,6 +13050,7 @@ class _ChatScreenState extends State<ChatScreen> {
           messages = list;
           msgsReady = true;
         });
+        _ensureSenderProfiles(list);
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (scrollCtrl.hasClients && atBottom) {
             scrollCtrl.jumpTo(scrollCtrl.position.maxScrollExtent);
@@ -10264,36 +13149,120 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
-  Future<void> _send(
-      {required String type, String content = '', String? fileUrl}) async {
-    if (sending) return;
+  Future<bool> _send({
+    required String type,
+    String content = '',
+    String? fileUrl,
+    GiftDef? gift,
+  }) async {
+    if (sending) return false;
     setState(() => sending = true);
+    DatabaseReference? msgRef;
+    var spent = false;
+    var messageWritten = false;
+    var inventoryWritten = false;
+    GiftDef? giftDef;
+    String? giftInstance;
+    final recipientUid =
+        widget.peer.isSaved ? widget.user.uid : widget.peer.id;
     try {
+      final replyTarget = replyTo;
       var text = content;
-      if (replyTo != null && type == 'text') {
-        final prev = replyTo!.content.isEmpty
-            ? (replyTo!.type)
-            : replyTo!.content;
+      String? replyPreviewOut;
+      String effectiveType = type;
+      if (replyTarget != null) {
+        final prevGift = replyTarget.gift;
+        final prev = replyTarget.content.isEmpty
+            ? replyTarget.type
+            : replyTarget.content;
+        final previewSrc = prevGift != null
+            ? '${prevGift.emoji} ${prevGift.title}'
+            : prev;
         final short =
-            prev.length > 60 ? '${prev.substring(0, 60)}…' : prev;
-        text = '↪ #${replyTo!.id}|$short\n$text';
+            previewSrc.length > 60 ? '${previewSrc.substring(0, 60)}…' : previewSrc;
+        replyPreviewOut = short.isEmpty ? 'Сообщение' : short;
+        // Для старых клиентов дублируем ответ префиксом в тексте (только текст)
+        if (type == 'text') {
+          text = '↪ #${replyTarget.id}|$short\n$text';
+        }
+      }
+      if (gift != null) {
+        if (_isGroupOrChannel || widget.peer.isSaved) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                content: Text('Подарки доступны только в личных чатах')));
+          }
+          return false;
+        }
+        giftDef = SLineGifts.byId(gift.id) ?? gift;
+        effectiveType = 'gift';
+        giftInstance = newGiftInstanceId(widget.user.uid);
+        text = encodeGiftText(giftDef, giftInstance);
+        final spentOk = await SCoin.spend(widget.user.uid, giftDef.cost);
+        if (!spentOk) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                content:
+                    Text('Недостаточно SCoin (нужно ${giftDef.cost})')));
+          }
+          return false;
+        }
+        spent = true;
       }
       final ref = chatMsgsRef(widget.chatKey).push();
+      msgRef = ref;
       final now = DateTime.now();
-      final payload = {
+      final senderName = widget.myProfile?.displayName ??
+          FirebaseAuth.instance.currentUser?.displayName ??
+          widget.user.email ??
+          'User';
+      final giftFields = giftDef != null && giftInstance != null
+          ? canonicalGiftMessageFields(giftDef, giftInstance)
+          : null;
+      final payload = <String, dynamic>{
         'id': ref.key,
         'sender_id': widget.user.uid,
-        'receiver_id':
-            widget.peer.isSaved ? widget.user.uid : widget.peer.id,
+        'receiver_id': recipientUid,
         'content': text,
-        'type': type,
-        'file_url': fileUrl,
+        'text': text,
+        'type': effectiveType,
+        'file_url':
+            giftFields != null ? giftFields['file_url'] : fileUrl,
+        if (giftFields != null) ...{
+          'media_url': giftFields['media_url'],
+          'gift_id': giftFields['gift_id'],
+          'gift_emoji': giftFields['gift_emoji'],
+          'gift_title': giftFields['gift_title'],
+          'gift_name': giftDef!.title,
+          'gift_cost': giftFields['gift_cost'],
+          'gift_price': giftDef.cost,
+          'gift_sell': giftDef.refund,
+          'gift_collectible': giftFields['gift_collectible'],
+          'gift_instance': giftFields['gift_instance'],
+        },
         'created_at': now.toIso8601String(),
         'created_at_ms': now.millisecondsSinceEpoch,
+        'status': 'sent',
+        if (replyTarget != null) 'reply_to': replyTarget.id,
+        if (replyTarget != null) 'reply_text': replyPreviewOut,
       };
       await ref.set(payload);
+      messageWritten = true;
+      // Сначала сообщение, затем инвентарь получателя: при ошибке записи
+      // подарка сообщение можно удалить (своё), а SCoin вернуть.
+      if (giftDef != null && giftInstance != null) {
+        await FirebaseDatabase.instance
+            .ref('user_gifts/$recipientUid/$giftInstance')
+            .set(canonicalGiftInventoryRecord(
+          giftDef,
+          giftInstance,
+          fromId: widget.user.uid,
+          fromName: senderName,
+        ));
+        inventoryWritten = true;
+      }
       // Если пишем боту — inbox для Python API + автоответ команд конструктора
-      if (_isBotChat && type == 'text' && text.trim().isNotEmpty) {
+      if (_isBotChat && effectiveType == 'text' && text.trim().isNotEmpty) {
         try {
           final botId = widget.peer.id;
           final updateId = now.millisecondsSinceEpoch;
@@ -10304,6 +13273,7 @@ class _ChatScreenState extends State<ChatScreen> {
             'message_id': ref.key,
             'from_id': widget.user.uid,
             'from_name': widget.myProfile?.displayName ?? 'User',
+            'chat_key': widget.chatKey,
             'text': text.trim(),
             'created_at_ms': updateId,
           });
@@ -10331,69 +13301,91 @@ class _ChatScreenState extends State<ChatScreen> {
           }
         } catch (_) {}
       }
-      // дубль для веб-таблицы messages (нужен для появления чата у собеседника)
-      try {
-        await FirebaseDatabase.instance
-            .ref('tables/messages/${ref.key}')
-            .set({
-          ...payload,
-          'group_id': null,
-        });
-      } catch (_) {}
+      // tables/messages закрыт: собеседник узнаёт о чате из user_chat_index
       // очистить черновик после отправки
-      if (type == 'text') {
+      if (effectiveType == 'text') {
         try {
           await FirebaseDatabase.instance
               .ref('drafts/${widget.user.uid}/${widget.chatKey}')
               .remove();
         } catch (_) {}
       }
-      setState(() => replyTo = null);
+      if (mounted) setState(() => replyTo = null);
       // Свой индекс + собеседника (если rules позволяют) → чат в списке
       final peerUid = (widget.peer.isSaved || _isGroupOrChannel)
           ? null
           : widget.peer.id;
-      await ChatListSync.ensureIndexed(
-        myUid: widget.user.uid,
-        chatKey: widget.chatKey,
-        peerUid: peerUid,
-      );
+      try {
+        await ChatListSync.ensureIndexed(
+          myUid: widget.user.uid,
+          chatKey: widget.chatKey,
+          peerUid: peerUid,
+        );
+      } catch (_) {}
       // push outbox для Cloud Function / сервера
       if (!widget.peer.isSaved) {
-        final preview = type == 'text'
-            ? (content.length > 80 ? '${content.substring(0, 80)}…' : content)
-            : (type == 'image'
-                ? '📷 Фото'
-                : type == 'voice'
-                    ? '🎤 Голосовое'
-                    : type == 'circle'
-                        ? '⭕ Кружок'
-                        : type == 'video'
-                            ? '🎬 Видео'
-                            : type == 'sticker'
-                                ? 'Стикер'
-                                : type == 'gif'
-                                    ? 'GIF'
-                                    : type == 'gift'
-                                        ? '🎁 Подарок'
-                                        : type == 'poll'
+        final preview = giftDef != null
+            ? '🎁 ${giftDef.emoji} ${giftDef.title}'
+            : (effectiveType == 'text'
+                ? (content.length > 80 ? '${content.substring(0, 80)}…' : content)
+                : (effectiveType == 'image'
+                    ? '📷 Фото'
+                    : effectiveType == 'voice'
+                        ? '🎤 Голосовое'
+                        : effectiveType == 'circle'
+                            ? '⭕ Кружок'
+                            : effectiveType == 'video'
+                                ? '🎬 Видео'
+                                : effectiveType == 'sticker'
+                                    ? 'Стикер'
+                                    : effectiveType == 'gif'
+                                        ? 'GIF'
+                                        : effectiveType == 'poll'
                                             ? '📊 Опрос'
-                                            : 'Сообщение');
+                                            : 'Сообщение'));
         final from = widget.myProfile?.displayName ??
             widget.user.email ??
             'SLine';
-        await enqueuePushNotify(
+        // Пуш — побочный эффект: не задерживаем отправку сообщения,
+        // если workers.dev/ntfy недоступны.
+        unawaited(enqueuePushNotify(
           toUid: widget.peer.id,
           title: from,
           body: preview,
           chatKey: widget.chatKey,
-        );
+        ));
       }
+      return true;
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(permissionHelp(e))));
+      // Откат: если подарок не попал в инвентарь — вернуть SCoin и удалить
+      // уже записанное сообщение (своё сообщение удалять разрешено).
+      if (spent && giftDef != null && !inventoryWritten) {
+        final key = 'gift_refund_${giftInstance ?? msgRef?.key ?? DateTime.now().millisecondsSinceEpoch}';
+        var res = -1;
+        for (var i = 0; i < 3 && res == -1; i++) {
+          res = await SCoin.claimCredit(widget.user.uid, giftDef.cost, key);
+          if (res == -1) {
+            await Future.delayed(const Duration(milliseconds: 180));
+          }
+        }
+        if (res != -1) {
+          spent = false;
+          if (messageWritten && msgRef != null) {
+            try {
+              await msgRef.remove();
+            } catch (_) {}
+            messageWritten = false;
+          }
+        }
       }
+      if (mounted) {
+        final msg = slErrorText(e);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(msg.isEmpty
+                ? 'Не удалось отправить сообщение'
+                : msg)));
+      }
+      return false;
     } finally {
       if (mounted) setState(() => sending = false);
     }
@@ -10402,6 +13394,37 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<String?> _uploadFile(File file, String folder) async {
     return await B2Storage.uploadFile(file, folder, widget.user.uid);
+  }
+
+  /// Долгий прогресс загрузки: не исчезает через 4 секунды и не
+  /// загораживает следующее сообщение об ошибке/успехе.
+  void _showUploadSnack(String text) {
+    if (!mounted) return;
+    _uploadSnack?.close();
+    _uploadSnack = ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(hours: 1),
+        content: Row(
+          children: [
+            const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(child: Text(text)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _hideUploadSnack() {
+    if (mounted) _uploadSnack?.close();
+    _uploadSnack = null;
   }
 
   void _openMediaViewer(String url, {required bool isVideo}) {
@@ -10504,7 +13527,7 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Файл: $e')));
+            .showSnackBar(SnackBar(content: Text('Файл: ${slErrorText(e)}')));
       }
     }
   }
@@ -10612,20 +13635,19 @@ class _ChatScreenState extends State<ChatScreen> {
         path = x?.path;
       }
       if (path == null || path.isEmpty) return;
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Загрузка фото…')));
-      }
+      _showUploadSnack('Загрузка фото…');
       final url = await _uploadFile(File(path), 'chat_images');
+      _hideUploadSnack();
       if (url != null && url.isNotEmpty) {
         await _send(type: 'image', fileUrl: url);
       } else {
         throw Exception('Не удалось загрузить');
       }
     } catch (e) {
+      _hideUploadSnack();
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Фото: $e')));
+            .showSnackBar(SnackBar(content: Text('Фото: ${slErrorText(e)}')));
       }
     }
   }
@@ -10639,12 +13661,15 @@ class _ChatScreenState extends State<ChatScreen> {
         builder: (_) => const InAppGalleryPicker(requestType: RequestType.video),
       );
       if (path == null || path.isEmpty) return;
+      _showUploadSnack('Загрузка видео…');
       final url = await _uploadFile(File(path), 'chat_videos');
+      _hideUploadSnack();
       if (url != null) await _send(type: 'video', fileUrl: url);
     } catch (e) {
+      _hideUploadSnack();
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Видео: $e')));
+            .showSnackBar(SnackBar(content: Text('Видео: ${slErrorText(e)}')));
       }
     }
   }
@@ -10662,10 +13687,10 @@ class _ChatScreenState extends State<ChatScreen> {
         return;
       }
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Загрузка ${x.name}…')));
+        _showUploadSnack('Загрузка ${x.name}…');
       }
       final url = await _uploadFile(File(path), 'chat_files');
+      _hideUploadSnack();
       if (url != null) {
         await _send(
           type: 'file',
@@ -10674,9 +13699,10 @@ class _ChatScreenState extends State<ChatScreen> {
         );
       }
     } catch (e) {
+      _hideUploadSnack();
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Файл: $e')));
+            .showSnackBar(SnackBar(content: Text('Файл: ${slErrorText(e)}')));
       }
     }
   }
@@ -10790,7 +13816,7 @@ class _ChatScreenState extends State<ChatScreen> {
           _circleCamReady = false;
         });
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Кружок: $e')));
+            .showSnackBar(SnackBar(content: Text('Кружок: ${slErrorText(e)}')));
       }
     }
   }
@@ -10892,20 +13918,23 @@ class _ChatScreenState extends State<ChatScreen> {
         createdAt: DateTime.now().millisecondsSinceEpoch,
       );
       if (mounted) setState(() => pendingLocal.add(localMsg));
+      _showUploadSnack('Отправка кружка…');
       final url = await _uploadFile(File(localPath), 'chat_circles');
+      _hideUploadSnack();
       if (url == null || url.isEmpty) throw Exception('Не удалось загрузить');
       await _send(type: 'circle', fileUrl: url, content: '');
       if (mounted) {
         setState(() => pendingLocal.removeWhere((m) => m.id == localId));
       }
     } catch (e) {
+      _hideUploadSnack();
       if (mounted) {
         setState(() {
           pendingLocal.removeWhere((m) => m.id.startsWith('local_'));
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Кружок: $e'),
+            content: Text('Кружок: ${slErrorText(e)}'),
             duration: const Duration(seconds: 5),
           ),
         );
@@ -10956,7 +13985,7 @@ class _ChatScreenState extends State<ChatScreen> {
       if (mounted) {
         setState(() => recording = false);
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Голос: $e')));
+            .showSnackBar(SnackBar(content: Text('Голос: ${slErrorText(e)}')));
       }
     }
   }
@@ -10991,12 +14020,15 @@ class _ChatScreenState extends State<ChatScreen> {
       final stable = File(
           '${dir.path}/voice_send_${DateTime.now().millisecondsSinceEpoch}.m4a');
       await src.copy(stable.path);
+      _showUploadSnack('Отправка голосового…');
       final url = await _uploadFile(stable, 'chat_voice');
+      _hideUploadSnack();
       if (url == null || url.isEmpty) {
         throw Exception('Не удалось загрузить голосовое');
       }
       await _send(type: 'voice', fileUrl: url);
     } catch (e) {
+      _hideUploadSnack();
       if (mounted) {
         setState(() {
           recording = false;
@@ -11004,7 +14036,7 @@ class _ChatScreenState extends State<ChatScreen> {
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Голос: $e'),
+            content: Text('Голос: ${slErrorText(e)}'),
             duration: const Duration(seconds: 4),
           ),
         );
@@ -11020,56 +14052,88 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  Future<void> _resolveEntity() async {
+    final k = widget.chatKey;
+    final pid = widget.peer.id;
+    final looksEntity = k.startsWith('g_') ||
+        k.startsWith('c_') ||
+        pid.startsWith('g_') ||
+        pid.startsWith('c_');
+    if (!looksEntity) return;
+    final info = await slResolveEntity(k, entityIdHint: pid);
+    if (!mounted || info == null) return;
+    setState(() => _entityInfo = info);
+    _ensureSenderProfiles(messages);
+  }
+
+  bool get _isGroupChat {
+    if (_entityInfo != null) return !_entityInfo!.isChannel;
+    if (widget.chatKey.startsWith('c_')) return false;
+    return widget.chatKey.startsWith('g_');
+  }
+
+  void _ensureSenderProfiles(List<ChatMessage> msgs) {
+    if (!_isGroupChat) return;
+    final me = widget.user.uid;
+    final ids = <String>[];
+    for (final m in msgs) {
+      final sid = m.senderId;
+      if (sid.isEmpty || sid == me || sid == kSLineSystemUid) continue;
+      if (m.fromSline || m.type == 'gift' || m.type == 'scoin_transfer') continue;
+      if (_senderProfiles.containsKey(sid) || _senderLoading.contains(sid)) {
+        continue;
+      }
+      if (!ids.contains(sid)) ids.add(sid);
+      if (ids.length >= 40) break;
+    }
+    for (final id in ids) {
+      _senderLoading.add(id);
+      loadProfile(id).then((p) {
+        if (!mounted) return;
+        setState(() {
+          _senderLoading.remove(id);
+          _senderProfiles[id] = p ??
+              Profile(
+                id: id,
+                firstName: 'Участник',
+                username: id.length > 6 ? id.substring(0, 6) : id,
+              );
+        });
+      }).catchError((_) {
+        if (mounted) setState(() => _senderLoading.remove(id));
+      });
+    }
+  }
+
   bool get _isGroupOrChannel =>
-      widget.chatKey.startsWith('g_') || widget.chatKey.startsWith('c_');
+      _entityInfo != null ||
+      widget.chatKey.startsWith('g_') ||
+      widget.chatKey.startsWith('c_');
 
   Future<void> _openGroupOrChannelInfo() async {
-    final isChannel = widget.chatKey.startsWith('c_');
-    final id = isChannel
-        ? widget.chatKey.substring(2)
-        : (widget.chatKey.startsWith('g_')
+    final info = _entityInfo ??
+        await slResolveEntity(widget.chatKey, entityIdHint: widget.peer.id);
+    final isChannel =
+        info?.isChannel ?? widget.chatKey.startsWith('c_');
+    final id = info?.id ??
+        ((widget.chatKey.startsWith('c_') || widget.chatKey.startsWith('g_'))
             ? widget.chatKey.substring(2)
-            : widget.chatKey);
-    String name = widget.peer.displayName;
-    String? avatar = widget.peer.avatarUrl;
-    String desc = '';
-    String slug = widget.peer.username;
-    bool isPublic = true;
-    bool isAdmin = false;
-    try {
-      final path = isChannel ? 'channels/$id' : 'groups/$id';
-      final snap = await FirebaseDatabase.instance.ref(path).get();
-      if (snap.exists && snap.value is Map) {
-        final d = Map<String, dynamic>.from(snap.value as Map);
-        name = (d['name'] ?? name).toString();
-        avatar = d['avatar_url']?.toString() ?? avatar;
-        desc = (d['description'] ?? '').toString();
-        slug = (d['slug'] ?? d['username'] ?? slug).toString();
-        isPublic = d['public'] != false;
-        isAdmin = (d['admin_id'] ?? '').toString() == widget.user.uid;
-      }
-      if (!isAdmin) {
-        final mPath = isChannel
-            ? 'channel_members/$id/${widget.user.uid}'
-            : 'group_members/$id/${widget.user.uid}';
-        final ms = await FirebaseDatabase.instance.ref(mPath).get();
-        if (ms.exists && ms.value is Map) {
-          final role = (ms.value as Map)['role']?.toString() ?? '';
-          if (role == 'admin') isAdmin = true;
-        }
-      }
-    } catch (_) {}
+            : widget.peer.id);
+    final uid = widget.user.uid;
+    final isAdmin = info != null &&
+        ((info.adminId.isNotEmpty && info.adminId == uid) ||
+            (info.ownerId.isNotEmpty && info.ownerId == uid));
     if (!mounted) return;
     Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => GroupChannelInfoPage(
         user: widget.user,
         chatKey: widget.chatKey,
         entityId: id,
-        name: name,
-        avatarUrl: avatar,
-        description: desc,
-        isPublic: isPublic,
-        slug: slug,
+        name: info?.name ?? widget.peer.displayName,
+        avatarUrl: info?.avatarUrl ?? widget.peer.avatarUrl,
+        description: info?.description ?? '',
+        isPublic: info?.isPublic ?? true,
+        slug: info?.slug.isNotEmpty == true ? info!.slug : widget.peer.username,
         isAdmin: isAdmin,
         isChannel: isChannel,
       ),
@@ -11175,6 +14239,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _uploadSnack?.close();
     sub?.cancel();
     typingSub?.cancel();
     _typingDebounce?.cancel();
@@ -11207,115 +14272,67 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
 
-  Widget _glassCircleBtn({
-    required Widget icon,
-    VoidCallback? onTap,
-    double size = 44,
-  }) {
-    final isLight = themeCtrl.light;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: SizedBox(
-          width: size,
-          height: size,
-          child: LiquidGlassLens(
-            style: LiquidGlassStyle(
-              shape: LiquidGlassShape.continuousRoundedRectangle(cornerRadius: 999),
-              appearance: LiquidGlassAppearance(
-                color: isLight
-                    ? Colors.white.withValues(alpha: 0.22)
-                    : Colors.white.withValues(alpha: 0.10),
-                saturation: 1.1,
-                blur: LiquidGlassBlur(sigmaX: 2, sigmaY: 2),
-              ),
-              refraction: LiquidGlassRefraction(
-                refractionType: OpticalRefraction(
-                  refraction: 1.45,
-                  refractionWidth: 18,
-                  depth: 0.6,
-                ),
-              ),
-            ),
-            child: Center(child: icon),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _glassPill({required Widget child, EdgeInsetsGeometry? padding}) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(24),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            color: themeCtrl.light
-                ? Colors.white.withValues(alpha: 0.40)
-                : Colors.white.withValues(alpha: 0.12),
-            border: Border.all(
-              color: Colors.white.withValues(
-                  alpha: themeCtrl.light ? 0.5 : 0.18),
-              width: 0.8,
-            ),
-          ),
-          child: child,
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final peer = widget.peer;
+    final entity = _entityInfo;
+    final entityName = entity?.name.trim() ?? '';
+    final entityAvatar = entity?.avatarUrl?.trim() ?? '';
+    final entitySlug = entity?.slug.trim() ?? '';
+    final isChannelChat =
+        entity?.isChannel ?? widget.chatKey.startsWith('c_');
+    final headerName = entityName.isNotEmpty ? entityName : peer.displayName;
+    final headerAvatar =
+        entityAvatar.isNotEmpty ? entityAvatar : peer.avatarUrl;
+    final headerSlug = entitySlug.isNotEmpty ? entitySlug : peer.username;
     final statusText = peerTyping
         ? 'печатает…'
         : peer.isSaved
             ? 'заметки'
             : _isGroupOrChannel
-                ? (widget.chatKey.startsWith('c_')
-                    ? (peer.username.isNotEmpty &&
-                            peer.username != 'channel'
-                        ? '@${peer.username}'
+                ? (isChannelChat
+                    ? (headerSlug.isNotEmpty && headerSlug != 'channel'
+                        ? '@$headerSlug'
                         : 'канал')
-                    : (peer.username.isNotEmpty && peer.username != 'group'
-                        ? '@${peer.username}'
+                    : (headerSlug.isNotEmpty && headerSlug != 'group'
+                        ? '@$headerSlug'
                         : 'группа'))
-                : (peer.username.isNotEmpty
-                    ? '@${peer.username}'
+                : (headerSlug.isNotEmpty
+                    ? '@$headerSlug'
                     : 'был(а) недавно');
 
     final screenW = MediaQuery.of(context).size.width;
+    final embedded = widget.embedded;
     final wall = themeCtrl.chatWallpaper ??
         (themeCtrl.light
             ? const Color(0xFFC8E6C9)
             : const Color(0xFF1A1F18));
     // Весь чат едет за пальцем вправо → назад к списку.
     // Material с цветом обоев — без чёрного экрана под свайпом.
+    // В планшетной правой панели свайп-закрытие отключён.
     return GestureDetector(
-      onHorizontalDragUpdate: (d) {
-        if (d.delta.dx <= 0 && _pageDx <= 0) return;
-        setState(() {
-          _pageDx = (_pageDx + d.delta.dx).clamp(0.0, screenW);
-        });
-      },
-      onHorizontalDragEnd: (d) {
-        final v = d.primaryVelocity ?? 0;
-        if (_pageDx > screenW * 0.28 || v > 700) {
-          Navigator.of(context).maybePop();
-        } else {
-          setState(() => _pageDx = 0);
-        }
-      },
+      onHorizontalDragUpdate: embedded
+          ? null
+          : (d) {
+              if (d.delta.dx <= 0 && _pageDx <= 0) return;
+              setState(() {
+                _pageDx = (_pageDx + d.delta.dx).clamp(0.0, screenW);
+              });
+            },
+      onHorizontalDragEnd: embedded
+          ? null
+          : (d) {
+              final v = d.primaryVelocity ?? 0;
+              if (_pageDx > screenW * 0.28 || v > 700) {
+                Navigator.of(context).maybePop();
+              } else {
+                setState(() => _pageDx = 0);
+              }
+            },
       child: Transform.translate(
-        offset: Offset(_pageDx, 0),
+        offset: Offset(embedded ? 0 : _pageDx, 0),
         child: Material(
-          elevation: _pageDx > 0 ? 12 : 0,
+          elevation: !embedded && _pageDx > 0 ? 12 : 0,
           shadowColor: Colors.black54,
           color: wall,
           child: Scaffold(
@@ -11323,134 +14340,154 @@ class _ChatScreenState extends State<ChatScreen> {
       resizeToAvoidBottomInset: true,
       // Обои и сообщения заходят под шапку — без серой «рамки»
       extendBodyBehindAppBar: true,
-      appBar: AppBar(
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        backgroundColor: Colors.transparent,
-        surfaceTintColor: Colors.transparent,
-        shadowColor: Colors.transparent,
-        forceMaterialTransparency: true,
-        automaticallyImplyLeading: false,
-        titleSpacing: 8,
-        title: Row(children: [
-          _glassCircleBtn(
-            icon: Icon(
-                _selecting
-                    ? Icons.close_rounded
-                    : Icons.arrow_back_ios_new_rounded,
-                size: 18,
-                color: themeCtrl.text),
-            onTap: () {
-              if (_selecting) {
-                setState(() {
-                  _selecting = false;
-                  _selectedMsgIds.clear();
-                });
-              } else {
-                Navigator.of(context).maybePop();
-              }
-            },
-          ),
-          const SizedBox(width: 8),
-          if (_selecting)
-            Text(
-              'Выбрано: ${_selectedMsgIds.length}',
-              style: TextStyle(
-                color: themeCtrl.text,
-                fontWeight: FontWeight.w700,
-                fontSize: 17,
+      appBar: PreferredSize(
+        preferredSize: const Size.fromHeight(kToolbarHeight + 0.7),
+        child: ClipRect(
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+            child: AppBar(
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              backgroundColor: (themeCtrl.light
+                      ? Colors.white
+                      : const Color(0xFF17212B))
+                  .withValues(alpha: themeCtrl.light ? 0.88 : 0.92),
+              surfaceTintColor: Colors.transparent,
+              shadowColor: Colors.transparent,
+              automaticallyImplyLeading: false,
+              titleSpacing: 0,
+              bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(0.7),
+                child: Container(height: 0.7, color: themeCtrl.line),
               ),
-            )
-          else
-          Expanded(
-            child: GestureDetector(
-              onTap: peer.isSaved
-                  ? () => _openSavedTabs()
-                  : _isGroupOrChannel
-                      ? () => _openGroupOrChannelInfo()
-                      : () {
+              title: Row(children: [
+                if (!widget.embedded || _selecting)
+                  IconButton(
+                    icon: Icon(
+                        _selecting
+                            ? Icons.close_rounded
+                            : Icons.arrow_back_ios_new_rounded,
+                        size: 22,
+                        color: SLineColors.accentA),
+                    onPressed: () {
+                      if (_selecting) {
+                        setState(() {
+                          _selecting = false;
+                          _selectedMsgIds.clear();
+                        });
+                      } else {
+                        Navigator.of(context).maybePop();
+                      }
+                    },
+                  )
+                else
+                  const SizedBox(width: 8),
+                if (_selecting)
+                  Expanded(
+                    child: Text(
+                      'Выбрано: ${_selectedMsgIds.length}',
+                      style: TextStyle(
+                        color: themeCtrl.text,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 17,
+                      ),
+                    ),
+                  )
+                else ...[
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: peer.isSaved
+                          ? () => _openSavedTabs()
+                          : _isGroupOrChannel
+                              ? () => _openGroupOrChannelInfo()
+                              : () {
+                                  Navigator.of(context).push(MaterialPageRoute(
+                                      builder: (_) => ProfilePage(
+                                          user: widget.user,
+                                          profile: peer,
+                                          isMe: false)));
+                                },
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text.rich(
+                            TextSpan(
+                              text: peer.isSaved ? 'Избранное' : headerName,
+                              children: [
+                                if (peer.isVerified)
+                                  WidgetSpan(
+                                    alignment: PlaceholderAlignment.middle,
+                                    child: Padding(
+                                      padding: const EdgeInsets.only(left: 4),
+                                      child: Icon(Icons.verified_rounded,
+                                          color: SLineColors.accentA, size: 16),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: -0.2,
+                              color: themeCtrl.text,
+                            ),
+                          ),
+                          Text(
+                            statusText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontStyle: peerTyping
+                                  ? FontStyle.italic
+                                  : FontStyle.normal,
+                              color: peerTyping
+                                  ? SLineColors.accentA
+                                  : themeCtrl.muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  if (peer.isSaved)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 12),
+                      child: Icon(Icons.bookmark_rounded,
+                          color: Color(0xFFF5A623), size: 22),
+                    )
+                  else
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: GestureDetector(
+                        onTap: () {
+                          if (_isGroupOrChannel) {
+                            _openGroupOrChannelInfo();
+                            return;
+                          }
                           Navigator.of(context).push(MaterialPageRoute(
                               builder: (_) => ProfilePage(
                                   user: widget.user,
                                   profile: peer,
                                   isMe: false)));
                         },
-              child: _glassPill(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      peer.isSaved ? 'Избранное' : peer.displayName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: themeCtrl.text,
+                        child: _Avatar(
+                          name: headerName,
+                          color: peer.colorValue,
+                          url: headerAvatar,
+                          size: 38,
+                        ),
                       ),
                     ),
-                    Text(
-                      statusText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontStyle:
-                            peerTyping ? FontStyle.italic : FontStyle.normal,
-                        color: peerTyping
-                            ? SLineColors.mint
-                            : themeCtrl.muted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+                ],
+              ]),
             ),
           ),
-          const SizedBox(width: 8),
-          peer.isSaved
-              ? _glassCircleBtn(
-                  icon: const Icon(Icons.bookmark_rounded,
-                      color: Color(0xFFF5A623), size: 20),
-                )
-              : GestureDetector(
-                  onTap: () {
-                    if (_isGroupOrChannel) {
-                      _openGroupOrChannelInfo();
-                      return;
-                    }
-                    Navigator.of(context).push(MaterialPageRoute(
-                        builder: (_) => ProfilePage(
-                            user: widget.user,
-                            profile: peer,
-                            isMe: false)));
-                  },
-                  child: ClipOval(
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                      child: Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.35),
-                            width: 1.2,
-                          ),
-                        ),
-                        child: _Avatar(
-                          name: peer.displayName,
-                          color: peer.colorValue,
-                          url: peer.avatarUrl,
-                          size: 44,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-        ]),
+        ),
       ),
       // Обои на весь экран (в т.ч. под полем ввода) — как в Telegram
       body: Stack(children: [
@@ -11581,6 +14618,14 @@ class _ChatScreenState extends State<ChatScreen> {
               final isPending = m.id.startsWith('local_');
               final gKey = _msgKeys.putIfAbsent(m.id, () => GlobalKey());
               final highlighted = _highlightMsgId == m.id;
+              final showSender = _isGroupChat &&
+                  !me &&
+                  !m.fromSline &&
+                  m.type != 'gift' &&
+                  m.senderId.isNotEmpty;
+              final senderProfile =
+                  showSender ? _senderProfiles[m.senderId] : null;
+              final senderName = senderProfile?.displayName ?? 'Участник';
               return TweenAnimationBuilder<double>(
                 key: ValueKey(m.id),
                 tween: Tween(begin: 0, end: 1),
@@ -11608,7 +14653,24 @@ class _ChatScreenState extends State<ChatScreen> {
                   alignment: m.type == 'gift'
                       ? Alignment.center
                       : (me ? Alignment.centerRight : Alignment.centerLeft),
-                  child: GestureDetector(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      if (showSender)
+                        Padding(
+                          padding:
+                              const EdgeInsets.only(right: 6, bottom: 10),
+                          child: _Avatar(
+                            name: senderName,
+                            color: senderProfile?.colorValue ??
+                                SLineColors.accentB,
+                            url: senderProfile?.avatarUrl,
+                            size: 28,
+                          ),
+                        ),
+                      Flexible(
+                        child: GestureDetector(
                     onTap: () {
                       if (_selecting) {
                         setState(() {
@@ -11638,7 +14700,8 @@ class _ChatScreenState extends State<ChatScreen> {
                       constraints: BoxConstraints(
                           maxWidth: m.type == 'gift'
                               ? MediaQuery.of(context).size.width * 0.7
-                              : MediaQuery.of(context).size.width * 0.78),
+                              : MediaQuery.of(context).size.width *
+                                  (showSender ? 0.72 : 0.78)),
                       // Медиа / подарки / emoji-games без пузырька (как в Telegram)
                       padding: (m.type == 'circle' ||
                               m.type == 'image' ||
@@ -11683,19 +14746,17 @@ class _ChatScreenState extends State<ChatScreen> {
                               : null,
                           color: me ? null : themeCtrl.bubbleThem,
                           borderRadius: BorderRadius.only(
-                            topLeft: const Radius.circular(18),
-                            topRight: const Radius.circular(18),
-                            bottomLeft: Radius.circular(me ? 18 : 6),
-                            bottomRight: Radius.circular(me ? 6 : 18),
+                            topLeft: const Radius.circular(16),
+                            topRight: const Radius.circular(16),
+                            bottomLeft: Radius.circular(me ? 16 : 4),
+                            bottomRight: Radius.circular(me ? 4 : 16),
                           ),
                           boxShadow: [
                             BoxShadow(
-                              color: me
-                                  ? themeCtrl.bubbleMeA.withValues(alpha: 0.28)
-                                  : Colors.black.withValues(
-                                      alpha: themeCtrl.light ? 0.06 : 0.35),
-                              blurRadius: 10,
-                              offset: const Offset(0, 3),
+                              color: Colors.black.withValues(
+                                  alpha: themeCtrl.light ? 0.08 : 0.28),
+                              blurRadius: 6,
+                              offset: const Offset(0, 2),
                             ),
                           ],
                           border: me
@@ -11703,7 +14764,7 @@ class _ChatScreenState extends State<ChatScreen> {
                               : Border.all(
                                   color: themeCtrl.light
                                       ? Colors.black.withValues(alpha: 0.04)
-                                      : Colors.white.withValues(alpha: 0.06),
+                                      : Colors.white.withValues(alpha: 0.05),
                                 ),
                         );
                       }(),
@@ -11712,7 +14773,23 @@ class _ChatScreenState extends State<ChatScreen> {
                         child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          if (m.replyPreview != null && m.type != 'circle') ...[
+                          if (showSender)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 3),
+                              child: Text(
+                                senderName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: SLineColors.accentA,
+                                ),
+                              ),
+                            ),
+                          if ((m.replyPreview != null ||
+                                  m.replyToId != null) &&
+                              m.type != 'circle') ...[
                             GestureDetector(
                               onTap: () => _jumpToMessage(m.replyToId),
                               child: Container(
@@ -11728,7 +14805,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                           width: 3)),
                                   color: Colors.black12,
                                 ),
-                                child: Text(m.replyPreview!,
+                                child: Text(m.replyPreview ?? 'Сообщение',
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -11815,6 +14892,9 @@ class _ChatScreenState extends State<ChatScreen> {
                       ),
                       ),
                     ),
+                  ),
+                      ),
+                    ],
                   ),
                 ),
                 ),
@@ -12070,175 +15150,179 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _buildComposerBar() {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (replyTo != null)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-            child: SLineGlass(
-              liquid: true,
-              radius: BorderRadius.circular(14),
-              child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                  child: Row(children: [
-                    const Icon(Icons.reply,
-                        size: 18, color: SLineColors.accentA),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        replyTo!.content.isEmpty
-                            ? replyTo!.type
-                            : replyTo!.content,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.close, size: 18),
-                      onPressed: () => setState(() => replyTo = null),
-                    ),
-                  ]),
+    final bottom = MediaQuery.of(context).padding.bottom;
+    return Container(
+      decoration: BoxDecoration(
+        color: (themeCtrl.light ? Colors.white : const Color(0xFF17212B))
+            .withValues(alpha: themeCtrl.light ? 0.94 : 0.96),
+        border: Border(top: BorderSide(color: themeCtrl.line, width: 0.7)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (replyTo != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
+                decoration: BoxDecoration(
+                  color: themeCtrl.input,
+                  borderRadius: BorderRadius.circular(12),
                 ),
+                child: Row(children: [
+                  Container(
+                    width: 3,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: SLineColors.accentA,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Icon(Icons.reply_rounded,
+                      size: 16, color: SLineColors.accentA),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      replyTo!.content.isEmpty
+                          ? replyTo!.type
+                          : replyTo!.content,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: themeCtrl.text, fontSize: 14),
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.close_rounded,
+                        size: 18, color: themeCtrl.muted),
+                    onPressed: () => setState(() => replyTo = null),
+                  ),
+                ]),
               ),
             ),
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-              6, 4, 6, 6 + MediaQuery.of(context).padding.bottom),
-          // Кнопка микрофона не размонтируется при старте записи —
-          // иначе long-press обрывается и нельзя сразу тянуть вверх/влево
-          child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    if (!recording) ...[
-                    ClipOval(
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                        child: Material(
-                          color: themeCtrl.light
-                              ? Colors.white.withValues(alpha: 0.16)
-                              : Colors.white.withValues(alpha: 0.08),
-                          shape: const CircleBorder(),
-                          child: InkWell(
-                            customBorder: const CircleBorder(),
-                            onTap: _showAttachSheet,
-                            child: SizedBox(
-                              width: 44,
-                              height: 44,
-                              child: Icon(Icons.attach_file_rounded,
-                                  size: 22, color: themeCtrl.text),
+          Padding(
+            padding: EdgeInsets.fromLTRB(8, 6, 8, 6 + bottom),
+            // Кнопка микрофона не размонтируется при старте записи —
+            // иначе long-press обрывается и нельзя сразу тянуть вверх/влево
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (!recording) ...[
+                  SizedBox(
+                    width: 42,
+                    height: 42,
+                    child: IconButton(
+                      padding: EdgeInsets.zero,
+                      icon: Icon(Icons.attach_file_rounded,
+                          size: 24, color: themeCtrl.muted),
+                      onPressed: _showAttachSheet,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Expanded(
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 42),
+                      decoration: BoxDecoration(
+                        color: themeCtrl.input,
+                        borderRadius: BorderRadius.circular(21),
+                        border: Border.all(color: themeCtrl.line, width: 0.7),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Expanded(
+                            child: Theme(
+                              data: Theme.of(context).copyWith(
+                                inputDecorationTheme:
+                                    const InputDecorationTheme(
+                                  filled: false,
+                                  fillColor: Colors.transparent,
+                                  border: InputBorder.none,
+                                  enabledBorder: InputBorder.none,
+                                  focusedBorder: InputBorder.none,
+                                ),
+                              ),
+                              child: TextField(
+                                controller: msgCtrl,
+                                focusNode: _msgFocus,
+                                cursorColor: SLineColors.accentA,
+                                style: TextStyle(
+                                    color: themeCtrl.text, fontSize: 16),
+                                decoration: InputDecoration(
+                                  hintText: 'Сообщение',
+                                  hintStyle: TextStyle(color: themeCtrl.muted),
+                                  border: InputBorder.none,
+                                  enabledBorder: InputBorder.none,
+                                  focusedBorder: InputBorder.none,
+                                  filled: false,
+                                  fillColor: Colors.transparent,
+                                  isDense: true,
+                                  contentPadding:
+                                      const EdgeInsets.fromLTRB(14, 11, 6, 11),
+                                ),
+                                minLines: 1,
+                                maxLines: 4,
+                                textInputAction: TextInputAction.send,
+                                onSubmitted: (_) async {
+                                  final t = msgCtrl.text.trim();
+                                  if (t.isEmpty) return;
+                                  msgCtrl.clear();
+                                  setState(() => hasText = false);
+                                  await _send(type: 'text', content: t);
+                                },
+                              ),
                             ),
                           ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(Icons.emoji_emotions_outlined,
+                                color: themeCtrl.muted, size: 22),
+                            onPressed: _showStickers,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  if (hasText)
+                    Material(
+                      color: SLineColors.accentA,
+                      shape: const CircleBorder(),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: () async {
+                          final t = msgCtrl.text.trim();
+                          if (t.isEmpty) return;
+                          msgCtrl.clear();
+                          setState(() => hasText = false);
+                          await _send(type: 'text', content: t);
+                        },
+                        child: const SizedBox(
+                          width: 42,
+                          height: 42,
+                          child: Icon(Icons.send_rounded,
+                              color: Colors.white, size: 20),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: SLineGlass(
-                        liquid: true,
-                        radius: BorderRadius.circular(24),
-                        tint: themeCtrl.light
-                            ? Colors.white.withValues(alpha: 0.12)
-                            : Colors.white.withValues(alpha: 0.06),
-                        child: Container(
-                            constraints: const BoxConstraints(minHeight: 44),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Expanded(
-                                  child: Theme(
-                                    data: Theme.of(context).copyWith(
-                                      inputDecorationTheme:
-                                          const InputDecorationTheme(
-                                        filled: false,
-                                        fillColor: Colors.transparent,
-                                        border: InputBorder.none,
-                                      ),
-                                    ),
-                                    child: TextField(
-                                    controller: msgCtrl,
-                                    focusNode: _msgFocus,
-                                    cursorColor: SLineColors.accentA,
-                                    style: TextStyle(
-                                        color: themeCtrl.text, fontSize: 16),
-                                    decoration: InputDecoration(
-                                      hintText: 'Сообщение',
-                                      hintStyle: TextStyle(
-                                          color: themeCtrl.muted
-                                              .withValues(alpha: 0.9)),
-                                      border: InputBorder.none,
-                                      enabledBorder: InputBorder.none,
-                                      focusedBorder: InputBorder.none,
-                                      filled: false,
-                                      fillColor: Colors.transparent,
-                                      isDense: true,
-                                      contentPadding:
-                                          const EdgeInsets.symmetric(
-                                              horizontal: 16, vertical: 12),
-                                    ),
-                                    minLines: 1,
-                                    maxLines: 4,
-                                    textInputAction: TextInputAction.send,
-                                    onSubmitted: (_) async {
-                                      final t = msgCtrl.text.trim();
-                                      if (t.isEmpty) return;
-                                      msgCtrl.clear();
-                                      setState(() => hasText = false);
-                                      await _send(type: 'text', content: t);
-                                    },
-                                  ),
-                                  ),
-                                ),
-                                IconButton(
-                                  visualDensity: VisualDensity.compact,
-                                  icon: Icon(Icons.emoji_emotions_outlined,
-                                      color: themeCtrl.muted, size: 22),
-                                  onPressed: _showStickers,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
+                ] else ...[
+                  // Запись: таймер + подсказки
+                  Expanded(child: _buildTgRecordingInfo()),
+                  if (recordingLocked)
+                    TextButton(
+                      onPressed: () => _finishAnyRecord(send: false),
+                      child: Text('Отмена',
+                          style: TextStyle(color: themeCtrl.muted)),
                     ),
-                    const SizedBox(width: 8),
-                    if (hasText)
-                      Material(
-                        color: SLineColors.accentA,
-                        shape: const CircleBorder(),
-                        child: InkWell(
-                          customBorder: const CircleBorder(),
-                          onTap: () async {
-                            final t = msgCtrl.text.trim();
-                            if (t.isEmpty) return;
-                            msgCtrl.clear();
-                            setState(() => hasText = false);
-                            await _send(type: 'text', content: t);
-                          },
-                          child: const SizedBox(
-                            width: 44,
-                            height: 44,
-                            child: Icon(Icons.send_rounded,
-                                color: Colors.white, size: 20),
-                          ),
-                        ),
-                      ),
-                    ] else ...[
-                      // Запись: таймер + подсказки
-                      Expanded(child: _buildTgRecordingInfo()),
-                      if (recordingLocked)
-                        TextButton(
-                          onPressed: () => _finishAnyRecord(send: false),
-                          child: Text('Отмена',
-                              style: TextStyle(color: themeCtrl.muted)),
-                        ),
-                    ],
-                    // Микрофон ВСЕГДА в одном месте Row — жест long-press не обрывается
-                    if (!hasText || recording) _buildMicCircleButton(),
-                  ],
-                ),
-        ),
-      ],
+                ],
+                // Микрофон ВСЕГДА в одном месте Row — жест long-press не обрывается
+                if (!hasText || recording) _buildMicCircleButton(),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -12286,12 +15370,25 @@ class _ChatScreenState extends State<ChatScreen> {
         },
         onPickAsset: (path, isVideo) async {
           Navigator.pop(ctx);
-          if (isVideo) {
-            final url = await _uploadFile(File(path), 'chat_videos');
-            if (url != null) await _send(type: 'video', fileUrl: url);
-          } else {
-            final url = await _uploadFile(File(path), 'chat_images');
-            if (url != null) await _send(type: 'image', fileUrl: url);
+          _showUploadSnack(isVideo ? 'Загрузка видео…' : 'Загрузка фото…');
+          try {
+            if (isVideo) {
+              final url = await _uploadFile(File(path), 'chat_videos');
+              _hideUploadSnack();
+              if (url != null) await _send(type: 'video', fileUrl: url);
+            } else {
+              final url = await _uploadFile(File(path), 'chat_images');
+              _hideUploadSnack();
+              if (url != null) await _send(type: 'image', fileUrl: url);
+            }
+          } catch (e) {
+            _hideUploadSnack();
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                  content: Text(isVideo
+                      ? 'Видео: ${slErrorText(e)}'
+                      : 'Фото: ${slErrorText(e)}')));
+            }
           }
         },
       ),
@@ -12465,8 +15562,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _buildMicCircleButton() {
-    final activeColor =
-        circleMode ? const Color(0xFF6D5DF6) : themeCtrl.text;
+    const activeColor = SLineColors.accentA;
     final size = recording ? (recordingLocked ? 56.0 : 64.0) : 44.0;
     final dragOffset = recording && !recordingLocked
         ? Offset(
@@ -12500,24 +15596,15 @@ class _ChatScreenState extends State<ChatScreen> {
               color: recording
                   ? (recordingCancelZone
                       ? SLineColors.danger
-                      : const Color(0xFF3390EC))
-                  : (themeCtrl.light
-                      ? Colors.white.withValues(alpha: 0.12)
-                      : Colors.white.withValues(alpha: 0.08)),
-              border: recording
-                  ? null
-                  : Border.all(
-                      color: Colors.white.withValues(
-                          alpha: themeCtrl.light ? 0.22 : 0.10),
-                      width: 0.5,
-                    ),
+                      : SLineColors.accentA)
+                  : Colors.transparent,
               boxShadow: recording
                   ? [
                       BoxShadow(
                         color: (recordingCancelZone
                                 ? SLineColors.danger
-                                : const Color(0xFF3390EC))
-                            .withValues(alpha: 0.4),
+                                : SLineColors.accentA)
+                            .withValues(alpha: 0.35),
                         blurRadius: 14,
                         spreadRadius: 1,
                       ),
@@ -12556,7 +15643,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           : Icons.mic_none_rounded,
                       key: ValueKey(circleMode ? 'circle' : 'mic'),
                       color: activeColor,
-                      size: 24,
+                      size: 26,
                     ),
                   ),
           ),
@@ -12639,20 +15726,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
   
   Future<int> _getScoins() async {
-    final uid = widget.user.uid;
-    final a = await FirebaseDatabase.instance.ref('tables/profiles/$uid/scoin').get();
-    if (a.exists && a.value != null) return (a.value as num).toInt();
-    final b = await FirebaseDatabase.instance.ref('tables/profiles/$uid/slcoin').get();
-    if (b.exists && b.value != null) return (b.value as num).toInt();
-    return 0;
+    return SCoin.balance(widget.user.uid);
   }
 
   Future<void> _setScoins(int n) async {
-    final uid = widget.user.uid;
-    await FirebaseDatabase.instance.ref('tables/profiles/$uid/scoin').set(n);
-    try {
-      await FirebaseDatabase.instance.ref('tables/profiles/$uid/slcoin').set(n);
-    } catch (_) {}
+    await SCoin.setBalance(widget.user.uid, n);
   }
 
   Future<List<Map<String, dynamic>>> _loadMyStickerPacks() async {
@@ -12798,7 +15876,7 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       return;
     }
-    final bal = await _getScoins();
+    final bal = await SCoin.balance(uid);
     if (bal < cost) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -12807,14 +15885,22 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       return;
     }
-    await _setScoins(bal - cost);
+    final spent = await SCoin.spend(uid, cost);
+    if (!spent) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Не удалось списать SCoin')),
+        );
+      }
+      return;
+    }
     await FirebaseDatabase.instance.ref('sticker_packs/$packId').update({
       'is_public': true,
       'published_at': DateTime.now().millisecondsSinceEpoch,
       'publish_cost': cost,
     });
     try {
-      await FirebaseDatabase.instance.ref('slcoin_tx/$uid').push({
+      await FirebaseDatabase.instance.ref('slcoin_tx/$uid').push().set({
         'type': 'sticker_publish',
         'amount': -cost,
         'pack_id': packId,
@@ -13197,65 +16283,37 @@ class _ChatScreenState extends State<ChatScreen> {
     await _send(type: 'poll', content: jsonEncode(poll));
   }
 
-  Future<void> _sendGift() async {
-    if (widget.peer.isSaved) return;
-    final id = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: themeCtrl.panel,
-      isScrollControlled: true,
-      builder: (ctx) => _GiftPickerSheet(uid: widget.user.uid),
-    );
-    if (id == null) return;
-    await _sendPaidGift(id);
-  }
-
   Future<void> _sendPaidGift(String giftId) async {
-    final price = SLineGifts.priceFor(giftId);
-    final ok = await SCoin.spend(widget.user.uid, price);
-    if (!ok) {
+    if (widget.peer.isSaved || _isGroupOrChannel) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                'Недостаточно SCoin (нужно $price). Откройте Кошелёк.'),
-          ),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Подарки доступны только в личных чатах')));
       }
       return;
     }
-    final sell = SLineGifts.sellFor(giftId);
-    final emoji = SLineGifts.emojiFor(giftId);
-    final name = SLineGifts.labelFor(giftId);
-    await _send(
-      type: 'gift',
-      content: 'gift:$giftId',
-      fileUrl: giftId,
-    );
-    // Карточка в профиле получателя (как на вебе: user_gifts/$peerId/$msgId)
-    try {
-      final mid = DateTime.now().millisecondsSinceEpoch.toString();
-      await FirebaseDatabase.instance
-          .ref('user_gifts/${widget.peer.id}/$mid')
-          .set({
-        'id': mid,
-        'gift_id': giftId,
-        'gift_emoji': emoji,
-        'gift_name': name,
-        'gift_price': price,
-        'gift_sell': sell,
-        'from_id': widget.user.uid,
-        'from_name': widget.myProfile?.displayName ?? 'User',
-        'from_avatar': widget.myProfile?.avatarUrl ?? '',
-        'visible': true,
-        'created_at': DateTime.now().toIso8601String(),
-        'created_at_ms': DateTime.now().millisecondsSinceEpoch,
-      });
-    } catch (_) {}
+    final def = SLineGifts.byId(giftId);
+    if (def == null) return;
+    await _send(type: 'gift', gift: def);
   }
 
-  Future<void> _openGiftDetail(ChatMessage m, String gid,
-      {required bool canSell}) async {
-    final sell = SLineGifts.sellFor(gid);
+  Future<void> _openGiftDetail(ChatMessage m, GiftInfo info,
+      {required bool isMine}) async {
+    final uid = widget.user.uid;
+    final instanceId = info.instanceId;
+    final canManage = !isMine &&
+        instanceId.isNotEmpty &&
+        instanceId != 'legacy' &&
+        m.senderId != uid;
+    var exists = false;
+    if (canManage) {
+      try {
+        final snap = await FirebaseDatabase.instance
+            .ref('user_gifts/$uid/$instanceId')
+            .get();
+        exists = snap.exists;
+      } catch (_) {}
+    }
+    if (!mounted) return;
     await showModalBottomSheet(
       context: context,
       backgroundColor: themeCtrl.panel,
@@ -13277,37 +16335,33 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                Text(SLineGifts.emojiFor(gid),
-                    style: const TextStyle(fontSize: 72)),
+                Text(info.emoji, style: const TextStyle(fontSize: 72)),
                 const SizedBox(height: 8),
-                Text(SLineGifts.labelFor(gid),
+                Text(info.title,
                     style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w800,
                         color: themeCtrl.text)),
                 const SizedBox(height: 4),
-                Text('${SLineGifts.priceFor(gid)} SL · продажа $sell SL',
+                Text(
+                    '${info.collectible ? 'Коллекционный · ' : ''}${info.cost} SCoin · продажа ${info.refund} SCoin',
+                    textAlign: TextAlign.center,
                     style: TextStyle(color: themeCtrl.muted, fontSize: 13)),
                 const SizedBox(height: 20),
-                if (canSell)
+                if (canManage && exists) ...[
                   SizedBox(
                     width: double.infinity,
                     height: 48,
                     child: ElevatedButton(
                       onPressed: () async {
                         Navigator.pop(ctx);
-                        await SCoin.add(widget.user.uid, sell);
-                        try {
-                          await FirebaseDatabase.instance
-                              .ref('user_gifts/${widget.user.uid}/${m.id}')
-                              .remove();
-                        } catch (_) {}
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                                content: Text('Продано за $sell SCoin')),
-                          );
-                        }
+                        final refund =
+                            await sellOwnedGiftMobile(uid, instanceId);
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                            content: Text(refund == null
+                                ? 'Не удалось продать подарок (возможно, он уже продан)'
+                                : 'Продано за $refund SCoin')));
                       },
                       style: ElevatedButton.styleFrom(
                         backgroundColor: SLineColors.accentA,
@@ -13315,11 +16369,10 @@ class _ChatScreenState extends State<ChatScreen> {
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(14)),
                       ),
-                      child: Text('Продать за $sell SL'),
+                      child: Text('Продать за ${info.refund} SCoin'),
                     ),
                   ),
-                if (canSell) const SizedBox(height: 10),
-                if (canSell)
+                  const SizedBox(height: 10),
                   SizedBox(
                     width: double.infinity,
                     height: 44,
@@ -13328,23 +16381,27 @@ class _ChatScreenState extends State<ChatScreen> {
                         Navigator.pop(ctx);
                         try {
                           await FirebaseDatabase.instance
-                              .ref(
-                                  'user_gifts/${widget.user.uid}/${m.id}/visible')
+                              .ref('user_gifts/$uid/$instanceId/visible')
                               .set(false);
                         } catch (_) {}
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
-                                content: Text('Скрыто в профиле')),
-                          );
-                        }
+                                content: Text('Скрыто в профиле')));
                       },
                       child: const Text('Скрыть в профиле'),
                     ),
                   ),
-                if (!canSell)
-                  Text('Вы отправили этот подарок',
-                      style: TextStyle(color: themeCtrl.muted)),
+                ] else
+                  Text(
+                    isMine
+                        ? 'Вы отправили этот подарок'
+                        : (canManage
+                            ? 'Подарок уже продан или недоступен'
+                            : 'Подарок из старого сообщения'),
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: themeCtrl.muted),
+                  ),
               ],
             ),
           ),
@@ -13354,9 +16411,15 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _openWallet() async {
-    await SCoin.ensureStarter(widget.user.uid);
-    var bal = await SCoin.balance(widget.user.uid);
+    final uid = widget.user.uid;
+    await SCoin.ensureStarter(uid);
+    final claimed = await claimIncomingTransfers(uid);
+    var bal = await SCoin.balance(uid);
     if (!mounted) return;
+    if (claimed > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Получено переводов: $claimed SCoin')));
+    }
     await showModalBottomSheet(
       context: context,
       backgroundColor: themeCtrl.panel,
@@ -13386,7 +16449,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           fontWeight: FontWeight.w800,
                           color: themeCtrl.text)),
                   const SizedBox(height: 4),
-                  Text('Внутренняя валюта SLine',
+                  Text('Внутренняя валюта SCoin',
                       style:
                           TextStyle(fontSize: 13, color: themeCtrl.muted)),
                   const SizedBox(height: 16),
@@ -13408,24 +16471,27 @@ class _ChatScreenState extends State<ChatScreen> {
                           shape: BoxShape.circle,
                         ),
                         alignment: Alignment.center,
-                        child: const Text('SL',
+                        child: const Text('S',
                             style: TextStyle(
                                 color: Colors.white,
+                                fontSize: 20,
                                 fontWeight: FontWeight.w900)),
                       ),
                       const SizedBox(width: 14),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Баланс',
-                              style: TextStyle(
-                                  color: Colors.white70, fontSize: 13)),
-                          Text('$bal SLCoin',
-                              style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 26,
-                                  fontWeight: FontWeight.w800)),
-                        ],
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Баланс',
+                                style: TextStyle(
+                                    color: Colors.white70, fontSize: 13)),
+                            Text('$bal SCoin',
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 26,
+                                    fontWeight: FontWeight.w800)),
+                          ],
+                        ),
                       ),
                     ]),
                   ),
@@ -13436,11 +16502,11 @@ class _ChatScreenState extends State<ChatScreen> {
                     child: ElevatedButton(
                       onPressed: () async {
                         final peer = widget.peer;
-                        if (peer.isSaved) {
+                        if (peer.isSaved || _isGroupOrChannel) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
                                 content: Text(
-                                    'Перевод себе в Избранное недоступен')),
+                                    'Переводы доступны только в личных чатах')),
                           );
                           return;
                         }
@@ -13452,6 +16518,7 @@ class _ChatScreenState extends State<ChatScreen> {
                             content: TextField(
                               controller: amountC,
                               keyboardType: TextInputType.number,
+                              autofocus: true,
                               decoration: const InputDecoration(
                                   labelText: 'Сумма SCoin'),
                             ),
@@ -13470,24 +16537,44 @@ class _ChatScreenState extends State<ChatScreen> {
                         if (ok != true) return;
                         final n = int.tryParse(amountC.text.trim()) ?? 0;
                         if (n <= 0) return;
-                        final spent = await SCoin.spend(widget.user.uid, n);
-                        if (!spent) {
+                        final fromName = widget.myProfile?.displayName ??
+                            widget.user.email ??
+                            'User';
+                        final txId = await sendScoinTransferPending(
+                          fromUid: uid,
+                          fromName: fromName,
+                          toUid: peer.id,
+                          amount: n,
+                        );
+                        if (txId == null) {
+                          final b = await SCoin.balance(uid);
                           if (mounted) {
+                            setS(() => bal = b);
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                  content: Text('Недостаточно SCoin')),
+                              SnackBar(
+                                  content: Text(b < n
+                                      ? 'Недостаточно SCoin (у вас $b)'
+                                      : 'Не удалось выполнить перевод')),
                             );
                           }
                           return;
                         }
-                        await SCoin.add(peer.id, n);
-                        await _send(
-                          type: 'text',
-                          content: '💸 Перевод $n SCoin',
-                        );
-                        bal = await SCoin.balance(widget.user.uid);
-                        setS(() {});
+                        final sent = await _send(
+                            type: 'text', content: '💸 Перевод $n SCoin');
+                        if (!sent) {
+                          await cancelScoinTransferPending(
+                            fromUid: uid,
+                            toUid: peer.id,
+                            txId: txId,
+                            amount: n,
+                          );
+                          final b = await SCoin.balance(uid);
+                          if (mounted) setS(() => bal = b);
+                          return;
+                        }
+                        final b = await SCoin.balance(uid);
                         if (mounted) {
+                          setS(() => bal = b);
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                                 content: Text('Переведено $n SCoin')),
@@ -13503,7 +16590,13 @@ class _ChatScreenState extends State<ChatScreen> {
                       child: const Text('Перевести SCoin'),
                     ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Перевод поступит получателю автоматически при входе в приложение.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 11, color: themeCtrl.muted),
+                  ),
+                  const SizedBox(height: 6),
                   TextButton(
                     onPressed: () => Navigator.pop(ctx),
                     child: const Text('Закрыть'),
@@ -14214,14 +17307,25 @@ class _ChatScreenState extends State<ChatScreen> {
           child: _NetVideo(url: vu, circle: m.type == 'circle'),
         );
       case 'gift':
-        final gid = m.fileUrl ??
-            (m.content.startsWith('gift:')
-                ? m.content.substring(5)
-                : m.content);
+        final info = m.gift ??
+            giftInfoFromMessageFields(
+              {
+                'type': 'gift',
+                'file_url': m.fileUrl,
+                'sender_id': m.senderId,
+              },
+              m.content,
+            ) ??
+            const GiftInfo(
+              giftId: 'legacy',
+              emoji: '🎁',
+              title: 'Подарок',
+              cost: 0,
+              collectible: false,
+            );
         final isMine = me;
-        final canSell = !isMine; // получатель может продать
         return GestureDetector(
-          onTap: () => _openGiftDetail(m, gid, canSell: canSell),
+          onTap: () => _openGiftDetail(m, info, isMine: isMine),
           child: TweenAnimationBuilder<double>(
             tween: Tween(begin: 0.2, end: 1),
             duration: const Duration(milliseconds: 550),
@@ -14239,16 +17343,18 @@ class _ChatScreenState extends State<ChatScreen> {
                         : Colors.white.withValues(alpha: 0.08),
                     borderRadius: BorderRadius.circular(22),
                     border: Border.all(
-                      color: themeCtrl.light
-                          ? Colors.black.withValues(alpha: 0.06)
-                          : Colors.white.withValues(alpha: 0.1),
+                      color: info.collectible
+                          ? SLineColors.accentA.withValues(alpha: 0.65)
+                          : (themeCtrl.light
+                              ? Colors.black.withValues(alpha: 0.06)
+                              : Colors.white.withValues(alpha: 0.1)),
                     ),
                   ),
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text(SLineGifts.emojiFor(gid),
+                    Text(info.emoji,
                         style: const TextStyle(fontSize: 64)),
                     const SizedBox(height: 6),
-                    Text(SLineGifts.labelFor(gid),
+                    Text(info.title,
                         style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
@@ -14256,8 +17362,8 @@ class _ChatScreenState extends State<ChatScreen> {
                     const SizedBox(height: 2),
                     Text(
                       isMine
-                          ? 'Отправлено · ${SLineGifts.priceFor(gid)} SL'
-                          : 'Вам подарок · ${SLineGifts.sellFor(gid)} SL',
+                          ? 'Отправлено · ${info.cost} SCoin'
+                          : 'Вам подарок · ${info.refund} SCoin',
                       style: TextStyle(
                           fontSize: 11, color: themeCtrl.muted),
                     ),
@@ -15337,7 +18443,7 @@ class _AudioFilePlayerSheetState extends State<_AudioFilePlayerSheet> {
       margin: const EdgeInsets.all(12),
       padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
       decoration: BoxDecoration(
-        color: themeCtrl.light ? Colors.white : const Color(0xFF1C1C1E),
+        color: themeCtrl.panel,
         borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
@@ -16044,7 +19150,7 @@ class _InAppCircleRecorderState extends State<_InAppCircleRecorder>
       if (mounted) {
         setState(() => _recording = false);
         ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Кружок: $e')));
+            .showSnackBar(SnackBar(content: Text('Кружок: ${slErrorText(e)}')));
         Navigator.pop(context);
       }
     }
@@ -16552,103 +19658,782 @@ class _StoryViewerState extends State<StoryViewer>
 
 // ── contacts ────────────────────────────────────────────────
 
-class CallsPage extends StatelessWidget {
+// ── Telegram-style UI kit (mobile) ───────────────────────────
+class _TgHeaderAction extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool filled;
+  const _TgHeaderAction({required this.icon, required this.onTap, this.filled = false});
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      child: Material(
+        color: filled ? SLineColors.accentA : themeCtrl.input,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 40,
+            height: 40,
+            child: Icon(icon,
+                size: 20, color: filled ? Colors.white : themeCtrl.text),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TgSectionLabel extends StatelessWidget {
+  final String text;
+  const _TgSectionLabel(this.text);
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(28, 16, 16, 6),
+      child: Text(text.toUpperCase(),
+          style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: .5,
+              color: themeCtrl.muted)),
+    );
+  }
+}
+
+class _TgCard extends StatelessWidget {
+  final Widget child;
+  const _TgCard({required this.child});
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(18);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: themeCtrl.panel,
+          borderRadius: radius,
+          border: Border.all(color: themeCtrl.line),
+          boxShadow: themeCtrl.light
+              ? [
+                  BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.04),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4)),
+                ]
+              : null,
+        ),
+        child: ClipRRect(
+          borderRadius: radius,
+          child: Material(color: Colors.transparent, child: child),
+        ),
+      ),
+    );
+  }
+}
+
+class _TgRowDivider extends StatelessWidget {
+  final double indent;
+  const _TgRowDivider({this.indent = 66});
+  @override
+  Widget build(BuildContext context) => Divider(
+      height: 1,
+      thickness: 1,
+      indent: indent,
+      endIndent: 0,
+      color: themeCtrl.line);
+}
+
+class _TgChevron extends StatelessWidget {
+  const _TgChevron();
+  @override
+  Widget build(BuildContext context) => Icon(Icons.chevron_right_rounded,
+      size: 22, color: themeCtrl.muted.withValues(alpha: 0.7));
+}
+
+class _TgEmptyState extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  const _TgEmptyState(
+      {required this.icon,
+      required this.title,
+      required this.subtitle,
+      this.actionLabel,
+      this.onAction});
+  @override
+  Widget build(BuildContext context) {
+    final light = themeCtrl.light;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 96,
+              height: 96,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: light
+                      ? const [Color(0xFFE3F2FD), Color(0xFFCFE6FB)]
+                      : const [Color(0xFF1C2C3E), Color(0xFF142030)],
+                ),
+              ),
+              child: Icon(icon,
+                  size: 40, color: SLineColors.accentA.withValues(alpha: 0.9)),
+            ),
+            const SizedBox(height: 18),
+            Text(title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                    color: themeCtrl.text)),
+            const SizedBox(height: 6),
+            Text(subtitle,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    fontSize: 13.5, height: 1.45, color: themeCtrl.muted)),
+            if (actionLabel != null && onAction != null) ...[
+              const SizedBox(height: 18),
+              FilledButton(
+                onPressed: onAction,
+                style: FilledButton.styleFrom(
+                  backgroundColor: SLineColors.accentA,
+                  foregroundColor: Colors.white,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 26, vertical: 13),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14)),
+                  textStyle: const TextStyle(
+                      fontWeight: FontWeight.w700, fontSize: 14.5),
+                ),
+                child: Text(actionLabel!),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+String _tgCallTime(int ms) {
+  if (ms <= 0) return '';
+  final dt = DateTime.fromMillisecondsSinceEpoch(ms);
+  final now = DateTime.now();
+  final hh = dt.hour.toString().padLeft(2, '0');
+  final mm = dt.minute.toString().padLeft(2, '0');
+  if (dt.year == now.year && dt.month == now.month && dt.day == now.day) {
+    return '$hh:$mm';
+  }
+  const months = [
+    '', 'янв', 'фев', 'мар', 'апр', 'мая', 'июн',
+    'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'
+  ];
+  return '${dt.day} ${months[dt.month]}';
+}
+
+String _tgContactsWord(int n) {
+  final mod10 = n % 10;
+  final mod100 = n % 100;
+  if (mod10 == 1 && mod100 != 11) return 'контакт';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return 'контакта';
+  }
+  return 'контактов';
+}
+
+String _tgChatsWord(int n) {
+  final mod10 = n % 10;
+  final mod100 = n % 100;
+  if (mod10 == 1 && mod100 != 11) return 'чат';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return 'чата';
+  }
+  return 'чатов';
+}
+
+String _tgCallsWord(int n) {
+  final mod10 = n % 10;
+  final mod100 = n % 100;
+  if (mod10 == 1 && mod100 != 11) return 'звонок';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return 'звонка';
+  }
+  return 'звонков';
+}
+
+class CallsPage extends StatefulWidget {
   final User user;
   final Profile? myProfile;
   const CallsPage({super.key, required this.user, this.myProfile});
+  @override
+  State<CallsPage> createState() => _CallsPageState();
+}
+
+class _CallsPageState extends State<CallsPage> {
+  final Map<String, Future<Profile?>> _profileFutures = {};
+  late final Stream<DatabaseEvent> _callsStream;
+  /// Планшет: выбранный звонок в правой панели.
+  String? _selectedCallId;
+  /// Планшет: если в правой панели открыт чат с собеседником.
+  Profile? _tabletChatPeer;
+
+  @override
+  void initState() {
+    super.initState();
+    _callsStream = FirebaseDatabase.instance
+        .ref('calls')
+        .orderByChild('ts')
+        .limitToLast(50)
+        .onValue;
+  }
+
+  Future<Profile?> _profile(String uid) {
+    if (uid.isEmpty) return Future.value(null);
+    return _profileFutures.putIfAbsent(uid, () => loadProfile(uid));
+  }
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: Text('Звонки',
-                  style: TextStyle(
-                      fontSize: 28,
-                      fontWeight: FontWeight.w800,
-                      color: isDark ? Colors.white : Colors.black)),
-            ),
-            Expanded(
-              child: StreamBuilder<DatabaseEvent>(
-                stream: FirebaseDatabase.instance
-                    .ref('calls')
-                    .orderByChild('ts')
-                    .limitToLast(50)
-                    .onValue,
-                builder: (context, snap) {
-                  final raw = snap.data?.snapshot.value;
-                  final List<Map<String, dynamic>> items = [];
-                  if (raw is Map) {
-                    raw.forEach((k, v) {
-                      if (v is Map) {
-                        final m = Map<String, dynamic>.from(v);
-                        m['_id'] = k.toString();
-                        final a = m['from']?.toString() ?? '';
-                        final b = m['to']?.toString() ?? '';
-                        if (a == user.uid || b == user.uid) items.add(m);
+    return AnimatedBuilder(
+      animation: themeCtrl,
+      builder: (context, _) {
+        final tablet = slineIsTabletSplit(MediaQuery.sizeOf(context));
+        return Scaffold(
+          backgroundColor: Colors.transparent,
+          body: SafeArea(
+            bottom: false,
+            child: StreamBuilder<DatabaseEvent>(
+              stream: _callsStream,
+              builder: (context, snap) {
+                final raw = snap.data?.snapshot.value;
+                final items = <Map<String, dynamic>>[];
+                if (raw is Map) {
+                  raw.forEach((k, v) {
+                    if (v is Map) {
+                      final m = Map<String, dynamic>.from(v);
+                      m['_id'] = k.toString();
+                      final a = m['from']?.toString() ?? '';
+                      final b = m['to']?.toString() ?? '';
+                      if (a == widget.user.uid || b == widget.user.uid) {
+                        items.add(m);
                       }
-                    });
-                    items.sort((a, b) =>
-                        ((b['ts'] as num?) ?? 0).compareTo((a['ts'] as num?) ?? 0));
+                    }
+                  });
+                  items.sort((a, b) => ((b['ts'] as num?) ?? 0)
+                      .compareTo((a['ts'] as num?) ?? 0));
+                }
+                final listPane = Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                      child: Row(children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Звонки',
+                                  style: TextStyle(
+                                      fontSize: 30,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: -0.6,
+                                      color: themeCtrl.text)),
+                              if (items.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 1),
+                                  child: Text(
+                                    '${items.length} ${_tgCallsWord(items.length)}',
+                                    style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: themeCtrl.muted),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ]),
+                    ),
+                    Expanded(
+                      child: items.isEmpty
+                          ? const _TgEmptyState(
+                              icon: Icons.phone_in_talk_rounded,
+                              title: 'Пока нет звонков',
+                              subtitle:
+                                  'Здесь появятся ваши недавние аудио- и видеозвонки',
+                            )
+                          : ListView(
+                              padding: const EdgeInsets.only(bottom: 110),
+                              children: [
+                                _TgSectionLabel('Недавние · ${items.length}'),
+                                _TgCard(
+                                  child: Column(
+                                    children: [
+                                      for (var i = 0; i < items.length;
+                                          i++) ...[
+                                        if (i > 0)
+                                          const _TgRowDivider(indent: 68),
+                                        _CallRow(
+                                          key: ValueKey(
+                                              'call_${items[i]['_id']}'),
+                                          item: items[i],
+                                          user: widget.user,
+                                          profile: _profile,
+                                          tablet: tablet,
+                                          selected: _selectedCallId ==
+                                              items[i]['_id'],
+                                          onSelect: () {
+                                            setState(() {
+                                              _selectedCallId =
+                                                  items[i]['_id'];
+                                              _tabletChatPeer = null;
+                                            });
+                                          },
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                    ),
+                  ],
+                );
+
+                if (!tablet) return listPane;
+
+                Map<String, dynamic>? selected;
+                for (final it in items) {
+                  if (it['_id'] == _selectedCallId) {
+                    selected = it;
+                    break;
                   }
-                  if (items.isEmpty) {
-                    return Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.phone_callback_rounded,
-                              size: 56,
-                              color: isDark
-                                  ? Colors.white24
-                                  : Colors.black26),
-                          const SizedBox(height: 12),
-                          Text('Пока нет звонков',
-                              style: TextStyle(
-                                  color: isDark
-                                      ? Colors.white54
-                                      : Colors.black45,
-                                  fontSize: 16)),
-                        ],
+                }
+                Widget right;
+                if (selected == null) {
+                  right = const _TabletEmptyPane(
+                    key: ValueKey('calls_right_empty'),
+                    title: 'Выберите звонок',
+                    subtitle:
+                        'История звонков всегда слева — выберите запись,\nчтобы увидеть подробности и открыть чат',
+                    icon: Icons.phone_in_talk_outlined,
+                  );
+                } else {
+                  final outgoing =
+                      selected['from']?.toString() == widget.user.uid;
+                  final peerUid = outgoing
+                      ? (selected['to']?.toString() ?? '')
+                      : (selected['from']?.toString() ?? '');
+                  final chatPeer = _tabletChatPeer;
+                  if (chatPeer != null && chatPeer.id == peerUid) {
+                    right = KeyedSubtree(
+                      key: ValueKey('calls_chat_$peerUid'),
+                      child: _TabletChatPane(
+                        key: ValueKey('calls_chat_pane_$peerUid'),
+                        user: widget.user,
+                        myProfile: widget.myProfile,
+                        chatKey: dmPairKey(widget.user.uid, peerUid),
+                        peer: chatPeer,
+                        kindHint: 'dm',
+                        entityIdHint: peerUid,
                       ),
                     );
+                  } else {
+                    right = _CallDetailPane(
+                      key: ValueKey('call_detail_${selected['_id']}'),
+                      item: selected,
+                      user: widget.user,
+                      profile: _profile,
+                      onOpenProfile: (p) {
+                        Navigator.of(context).push(MaterialPageRoute(
+                            builder: (_) => ProfilePage(
+                                user: widget.user,
+                                profile: p,
+                                isMe: false)));
+                      },
+                      onOpenChat: (p) {
+                        if (peerUid.isEmpty) return;
+                        setState(() => _tabletChatPeer = p);
+                      },
+                    );
                   }
-                  return ListView.builder(
-                    itemCount: items.length,
-                    itemBuilder: (_, i) {
-                      final m = items[i];
-                      final peer = (m['from'] == user.uid)
-                          ? (m['to']?.toString() ?? '')
-                          : (m['from']?.toString() ?? '');
-                      final video = m['video'] == true;
-                      return ListTile(
-                        leading: CircleAvatar(
-                          backgroundColor: SLineColors.accentA.withOpacity(0.2),
-                          child: Icon(
+                }
+                return _SLineTabletSplit(list: listPane, right: right);
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _CallRow extends StatelessWidget {
+  final Map<String, dynamic> item;
+  final User user;
+  final Future<Profile?> Function(String uid) profile;
+  final bool tablet;
+  final bool selected;
+  final VoidCallback? onSelect;
+  const _CallRow(
+      {super.key,
+      required this.item,
+      required this.user,
+      required this.profile,
+      this.tablet = false,
+      this.selected = false,
+      this.onSelect});
+
+  @override
+  Widget build(BuildContext context) {
+    final myUid = user.uid;
+    final outgoing = item['from']?.toString() == myUid;
+    final peerUid = outgoing
+        ? (item['to']?.toString() ?? '')
+        : (item['from']?.toString() ?? '');
+    final video = item['video'] == true;
+    final status =
+        (item['status'] ?? item['state'] ?? '').toString().toLowerCase();
+    final missed = !outgoing &&
+        (status.contains('miss') ||
+            status.contains('declin') ||
+            status.contains('cancel'));
+    final ts = (item['ts'] as num?)?.toInt() ?? 0;
+    final fallbackName = (item['peer_name'] ??
+            item['name'] ??
+            item['from_name'] ??
+            '')
+        .toString();
+    return FutureBuilder<Profile?>(
+      future: profile(peerUid),
+      builder: (context, snap) {
+        final p = snap.data;
+        final name = p?.displayName ??
+            (fallbackName.isNotEmpty
+                ? fallbackName
+                : (peerUid.isEmpty ? 'Звонок' : 'Пользователь'));
+        final avatarColor = p?.colorValue ?? SLineColors.accentA;
+        final kind = video ? 'Видеозвонок' : 'Аудиозвонок';
+        final dir = outgoing ? 'Исходящий' : (missed ? 'Пропущенный' : 'Входящий');
+        final badgeColor = missed
+            ? SLineColors.danger
+            : (outgoing ? const Color(0xFF34C759) : SLineColors.accentA);
+        return Material(
+          color: selected
+              ? SLineColors.accentA.withValues(alpha: 0.12)
+              : Colors.transparent,
+          child: InkWell(
+            onTap: tablet
+                ? onSelect
+                : (p == null
+                    ? null
+                    : () {
+                        Navigator.of(context).push(MaterialPageRoute(
+                            builder: (_) => ProfilePage(
+                                user: user, profile: p, isMe: false)));
+                      }),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+              child: Row(children: [
+              Stack(clipBehavior: Clip.none, children: [
+                _Avatar(
+                    name: name,
+                    color: avatarColor,
+                    url: p?.avatarUrl,
+                    size: 48),
+                Positioned(
+                  right: -2,
+                  bottom: -2,
+                  child: Container(
+                    width: 22,
+                    height: 22,
+                    decoration: BoxDecoration(
+                      color: badgeColor,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: themeCtrl.panel, width: 2),
+                    ),
+                    child: Icon(
+                        video
+                            ? Icons.videocam_rounded
+                            : (outgoing
+                                ? Icons.call_made_rounded
+                                : Icons.call_received_rounded),
+                        size: 12,
+                        color: Colors.white),
+                  ),
+                ),
+              ]),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: themeCtrl.text)),
+                      const SizedBox(height: 2),
+                      Row(children: [
+                        Icon(
+                            video
+                                ? Icons.videocam_outlined
+                                : Icons.phone_outlined,
+                            size: 14,
+                            color: missed ? SLineColors.danger : themeCtrl.muted),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text('$dir · $kind',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 13.5,
+                                  color: missed
+                                      ? SLineColors.danger
+                                      : themeCtrl.muted)),
+                        ),
+                      ]),
+                    ]),
+              ),
+              const SizedBox(width: 8),
+              Text(_tgCallTime(ts),
+                  style: TextStyle(fontSize: 13, color: themeCtrl.muted)),
+              const SizedBox(width: 2),
+              const _TgChevron(),
+              ]),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Планшет: правая панель с подробностями выбранного звонка.
+class _CallDetailPane extends StatelessWidget {
+  final Map<String, dynamic> item;
+  final User user;
+  final Future<Profile?> Function(String uid) profile;
+  final ValueChanged<Profile> onOpenProfile;
+  final ValueChanged<Profile> onOpenChat;
+  const _CallDetailPane({
+    super.key,
+    required this.item,
+    required this.user,
+    required this.profile,
+    required this.onOpenProfile,
+    required this.onOpenChat,
+  });
+
+  Widget _infoRow(IconData icon, String label, String value, Color? color) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(children: [
+        Icon(icon, size: 19, color: themeCtrl.muted),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(label,
+              style: TextStyle(fontSize: 14, color: themeCtrl.muted)),
+        ),
+        Text(value,
+            style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+                color: color ?? themeCtrl.text)),
+      ]),
+    );
+  }
+
+  Widget _action({
+    required IconData icon,
+    required String label,
+    required bool filled,
+    required VoidCallback onTap,
+  }) {
+    return Column(mainAxisSize: MainAxisSize.min, children: [
+      Material(
+        color: filled ? SLineColors.accentA : themeCtrl.panel,
+        shape: CircleBorder(
+          side: filled
+              ? BorderSide.none
+              : BorderSide(color: themeCtrl.line, width: 1),
+        ),
+        elevation: 0,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 56,
+            height: 56,
+            child: Icon(icon,
+                color: filled ? Colors.white : SLineColors.accentA, size: 24),
+          ),
+        ),
+      ),
+      const SizedBox(height: 6),
+      Text(label,
+          style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: filled ? SLineColors.accentA : themeCtrl.text)),
+    ]);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final myUid = user.uid;
+    final outgoing = item['from']?.toString() == myUid;
+    final peerUid = outgoing
+        ? (item['to']?.toString() ?? '')
+        : (item['from']?.toString() ?? '');
+    final video = item['video'] == true;
+    final status =
+        (item['status'] ?? item['state'] ?? '').toString().toLowerCase();
+    final missed = !outgoing &&
+        (status.contains('miss') ||
+            status.contains('declin') ||
+            status.contains('cancel'));
+    final ts = (item['ts'] as num?)?.toInt() ?? 0;
+    final fallbackName = (item['peer_name'] ??
+            item['name'] ??
+            item['from_name'] ??
+            '')
+        .toString();
+    final kind = video ? 'Видеозвонок' : 'Аудиозвонок';
+    final dir = outgoing ? 'Исходящий' : (missed ? 'Пропущенный' : 'Входящий');
+    final dirColor = missed
+        ? SLineColors.danger
+        : (outgoing ? const Color(0xFF34C759) : SLineColors.accentA);
+
+    return AnimatedBuilder(
+      animation: themeCtrl,
+      builder: (_, __) => ColoredBox(
+        color: themeCtrl.bg,
+        child: FutureBuilder<Profile?>(
+          future: profile(peerUid),
+          builder: (context, snap) {
+            final p = snap.data;
+            final name = p?.displayName ??
+                (fallbackName.isNotEmpty
+                    ? fallbackName
+                    : (peerUid.isEmpty ? 'Звонок' : 'Пользователь'));
+            final avatarColor = p?.colorValue ?? SLineColors.accentA;
+            return Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(28),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _Avatar(
+                          name: name,
+                          color: avatarColor,
+                          url: p?.avatarUrl,
+                          size: 112),
+                      const SizedBox(height: 16),
+                      Text(name,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              fontSize: 22,
+                              fontWeight: FontWeight.w800,
+                              color: themeCtrl.text)),
+                      if (p != null && p.username.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text('@${p.username}',
+                              style: TextStyle(
+                                  fontSize: 14.5, color: themeCtrl.muted)),
+                        ),
+                      const SizedBox(height: 18),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: themeCtrl.panel,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: themeCtrl.line),
+                        ),
+                        child: Column(children: [
+                          _infoRow(
                               video
                                   ? Icons.videocam_rounded
                                   : Icons.phone_rounded,
-                              color: SLineColors.accentA),
-                        ),
-                        title: Text(peer.isEmpty ? 'Звонок' : peer,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis),
-                        subtitle: Text(
-                          video ? 'Видеозвонок' : 'Аудиозвонок',
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                      );
-                    },
-                  );
-                },
+                              'Тип',
+                              kind,
+                              null),
+                          Divider(height: 1, color: themeCtrl.line),
+                          _infoRow(
+                              outgoing
+                                  ? Icons.call_made_rounded
+                                  : Icons.call_received_rounded,
+                              'Направление',
+                              dir,
+                              dirColor),
+                          Divider(height: 1, color: themeCtrl.line),
+                          _infoRow(Icons.schedule_rounded, 'Время',
+                              _tgCallTime(ts), null),
+                          if (status.isNotEmpty) ...[
+                            Divider(height: 1, color: themeCtrl.line),
+                            _infoRow(Icons.info_outline_rounded, 'Статус',
+                                status, missed ? SLineColors.danger : null),
+                          ],
+                        ]),
+                      ),
+                      const SizedBox(height: 22),
+                      if (p != null)
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            _action(
+                              icon: Icons.chat_bubble_rounded,
+                              label: 'Написать',
+                              filled: true,
+                              onTap: () => onOpenChat(p),
+                            ),
+                            const SizedBox(width: 24),
+                            _action(
+                              icon: Icons.person_rounded,
+                              label: 'Профиль',
+                              filled: false,
+                              onTap: () => onOpenProfile(p),
+                            ),
+                          ],
+                        )
+                      else if (peerUid.isNotEmpty &&
+                          snap.connectionState == ConnectionState.waiting)
+                        const SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      else
+                        Text('Профиль собеседника недоступен',
+                            style: TextStyle(
+                                fontSize: 13, color: themeCtrl.muted)),
+                      const SizedBox(height: 16),
+                      Text('Звонки временно отключены',
+                          style: TextStyle(
+                              fontSize: 12.5, color: themeCtrl.muted)),
+                    ],
+                  ),
+                ),
               ),
-            ),
-          ],
+            );
+          },
         ),
       ),
     );
@@ -16665,6 +20450,11 @@ class ContactsPage extends StatefulWidget {
 
 class _ContactsPageState extends State<ContactsPage> {
   List<Profile> contacts = [];
+  /// Планшет: выбранный контакт/сущность в правой панели.
+  _SLineTabletTarget? _tabletSelected;
+
+  bool get _tablet => slineIsTabletSplit(MediaQuery.sizeOf(context));
+
   @override
   void initState() {
     super.initState();
@@ -16687,145 +20477,334 @@ class _ContactsPageState extends State<ContactsPage> {
     } catch (_) {}
   }
 
+  void _openContact(Profile p) {
+    if (_tablet) {
+      HapticFeedback.selectionClick();
+      setState(() =>
+          _tabletSelected = _SLineTabletTarget.dm(p, widget.user.uid));
+      return;
+    }
+    final key = dmPairKey(widget.user.uid, p.id);
+    Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => ChatScreen(
+            user: widget.user,
+            peer: p,
+            chatKey: key,
+            myProfile: widget.myProfile)));
+  }
+
+  Future<void> _removeContact(Profile p) async {
+    try {
+      await FirebaseDatabase.instance
+          .ref('my_contacts/${widget.user.uid}/${p.id}')
+          .remove();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      contacts.removeWhere((x) => x.id == p.id);
+      if (_tabletSelected?.entityIdHint == p.id &&
+          _tabletSelected?.kind == 'dm') {
+        _tabletSelected = null;
+      }
+    });
+  }
+
+  void _openSearch() {
+    final tablet = _tablet;
+    Navigator.of(context).push(MaterialPageRoute(
+        builder: (_) => SearchPage(
+            user: widget.user,
+            myProfile: widget.myProfile,
+            onOpenChat: (p) async {
+              try {
+                await FirebaseDatabase.instance
+                    .ref('my_contacts/${widget.user.uid}/${p.id}')
+                    .set(true);
+              } catch (_) {}
+              if (!mounted) return;
+              Navigator.of(context).pop();
+              if (tablet) {
+                setState(() => _tabletSelected =
+                    _SLineTabletTarget.dm(p, widget.user.uid));
+              }
+              await _load();
+            },
+            onPickEntity: tablet
+                ? (info) {
+                    Navigator.of(context).pop();
+                    if (!mounted) return;
+                    setState(() =>
+                        _tabletSelected = _SLineTabletTarget.entity(info));
+                  }
+                : null)));
+  }
+
+  Widget _contactRow(Profile p, bool tablet) {
+    final dmKey = dmPairKey(widget.user.uid, p.id);
+    final selected = tablet && _tabletSelected?.chatKey == dmKey;
+    return Dismissible(
+      key: ValueKey('c_${p.id}'),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 20),
+        color: SLineColors.danger,
+        child: const Icon(Icons.delete_outline_rounded, color: Colors.white),
+      ),
+      confirmDismiss: (_) async {
+        return await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Удалить контакт?'),
+                content: Text('Убрать ${p.displayName} из контактов'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('Отмена')),
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('Удалить',
+                          style: TextStyle(color: SLineColors.danger))),
+                ],
+              ),
+            ) ??
+            false;
+      },
+      onDismissed: (_) => _removeContact(p),
+      child: Material(
+        color:
+            selected ? SLineColors.accentA.withValues(alpha: 0.12) : Colors.transparent,
+        child: InkWell(
+          onTap: () => _openContact(p),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 9, 8, 9),
+            child: Row(children: [
+              GestureDetector(
+                onTap: () {
+                  Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => ProfilePage(
+                          user: widget.user, profile: p, isMe: false)));
+                },
+                child: _Avatar(
+                    name: p.displayName,
+                    color: p.colorValue,
+                    url: p.avatarUrl,
+                    size: 52),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(p.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w600,
+                              color: themeCtrl.text)),
+                      const SizedBox(height: 2),
+                      Text(p.username.isNotEmpty ? '@${p.username}' : 'в SLine',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              fontSize: 13.5, color: themeCtrl.muted)),
+                    ]),
+              ),
+              const SizedBox(width: 8),
+              const _TgChevron(),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
+    final tablet = _tablet;
+    final listPane = SafeArea(
       bottom: false,
       child: Column(children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
           child: Row(children: [
             Expanded(
-                child: Text('Контакты',
-                    style: TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.w800,
-                        color: themeCtrl.text))),
-            IconButton(
-                onPressed: () {
-                  Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) => SearchPage(
-                          user: widget.user,
-                          myProfile: widget.myProfile,
-                          onOpenChat: (p) async {
-                            await FirebaseDatabase.instance
-                                .ref(
-                                    'my_contacts/${widget.user.uid}/${p.id}')
-                                .set(true);
-                            if (context.mounted) Navigator.pop(context);
-                            await _load();
-                          })));
-                },
-                style: IconButton.styleFrom(
-                    backgroundColor: SLineColors.accentA,
-                    foregroundColor: Colors.white),
-                icon: const Icon(Icons.person_add_alt_1, size: 18)),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Контакты',
+                        style: TextStyle(
+                            fontSize: 30,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.6,
+                            color: themeCtrl.text)),
+                    if (contacts.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Text(
+                            '${contacts.length} ${_tgContactsWord(contacts.length)}',
+                            style: TextStyle(
+                                fontSize: 12.5, color: themeCtrl.muted)),
+                      ),
+                  ]),
+            ),
+            _TgHeaderAction(icon: Icons.search_rounded, onTap: _openSearch),
+            const SizedBox(width: 8),
+            _TgHeaderAction(
+                icon: Icons.person_add_alt_1_rounded,
+                onTap: _openSearch,
+                filled: true),
           ]),
         ),
         Expanded(
-          child: ListView.builder(
-            itemCount: contacts.length,
-            itemBuilder: (_, i) {
-              final p = contacts[i];
-              return Dismissible(
-                key: ValueKey('c_${p.id}'),
-                direction: DismissDirection.endToStart,
-                background: Container(
-                  alignment: Alignment.centerRight,
-                  padding: const EdgeInsets.only(right: 20),
-                  color: SLineColors.danger,
-                  child: const Icon(Icons.delete, color: Colors.white),
+          child: contacts.isEmpty
+              ? _TgEmptyState(
+                  icon: Icons.people_alt_rounded,
+                  title: 'Пока нет контактов',
+                  subtitle:
+                      'Найдите людей по имени или @username\nи добавьте их в контакты',
+                  actionLabel: 'Найти людей',
+                  onAction: _openSearch,
+                )
+              : ListView(
+                  padding: const EdgeInsets.only(bottom: 110),
+                  children: [
+                    const _TgSectionLabel('Все контакты'),
+                    _TgCard(
+                      child: Column(children: [
+                        for (var i = 0; i < contacts.length; i++) ...[
+                          if (i > 0) const _TgRowDivider(indent: 78),
+                          _contactRow(contacts[i], tablet),
+                        ],
+                      ]),
+                    ),
+                  ],
                 ),
-                confirmDismiss: (_) async {
-                  return await showDialog<bool>(
-                        context: context,
-                        builder: (ctx) => AlertDialog(
-                          title: const Text('Удалить контакт?'),
-                          content: Text('Убрать ${p.displayName} из контактов'),
-                          actions: [
-                            TextButton(
-                                onPressed: () => Navigator.pop(ctx, false),
-                                child: const Text('Отмена')),
-                            TextButton(
-                                onPressed: () => Navigator.pop(ctx, true),
-                                child: const Text('Удалить')),
-                          ],
-                        ),
-                      ) ??
-                      false;
-                },
-                onDismissed: (_) async {
-                  await FirebaseDatabase.instance
-                      .ref('my_contacts/${widget.user.uid}/${p.id}')
-                      .remove();
-                  setState(() => contacts.removeWhere((x) => x.id == p.id));
-                },
-                child: ListTile(
-                  leading: _Avatar(
-                      name: p.displayName,
-                      color: p.colorValue,
-                      url: p.avatarUrl,
-                      onTap: () {
-                        Navigator.of(context).push(MaterialPageRoute(
-                            builder: (_) => ProfilePage(
-                                user: widget.user,
-                                profile: p,
-                                isMe: false)));
-                      }),
-                  title: Text(p.displayName),
-                  subtitle: Text('@${p.username}'),
-                  trailing: IconButton(
-                    icon: Icon(Icons.person_remove_outlined,
-                        color: themeCtrl.muted),
-                    onPressed: () async {
-                      final ok = await showDialog<bool>(
-                        context: context,
-                        builder: (ctx) => AlertDialog(
-                          title: const Text('Удалить контакт?'),
-                          content:
-                              Text('Убрать ${p.displayName} из контактов'),
-                          actions: [
-                            TextButton(
-                                onPressed: () => Navigator.pop(ctx, false),
-                                child: const Text('Отмена')),
-                            TextButton(
-                                onPressed: () => Navigator.pop(ctx, true),
-                                child: const Text('Удалить')),
-                          ],
-                        ),
-                      );
-                      if (ok == true) {
-                        await FirebaseDatabase.instance
-                            .ref('my_contacts/${widget.user.uid}/${p.id}')
-                            .remove();
-                        if (mounted) {
-                          setState(() =>
-                              contacts.removeWhere((x) => x.id == p.id));
-                        }
-                      }
-                    },
-                  ),
-                  onTap: () {
-                    final key = dmPairKey(widget.user.uid, p.id);
-                    Navigator.of(context).push(MaterialPageRoute(
-                        builder: (_) => ChatScreen(
-                            user: widget.user,
-                            peer: p,
-                            chatKey: key,
-                            myProfile: widget.myProfile)));
-                  },
-                ),
-              );
-            },
-          ),
         ),
       ]),
     );
+
+    if (!tablet) return listPane;
+
+    final sel = _tabletSelected;
+    Widget right;
+    if (sel == null) {
+      right = const _TabletEmptyPane(
+        key: ValueKey('contacts_right_empty'),
+        title: 'Выберите контакт',
+        subtitle: 'Список контактов всегда слева — выберите человека,\nчтобы открыть чат',
+        icon: Icons.people_outline_rounded,
+      );
+    } else {
+      right = KeyedSubtree(
+        key: ValueKey('contacts_right_${sel.kind}_${sel.chatKey}'),
+        child: _TabletChatPane(
+          key: ValueKey('contacts_pane_${sel.kind}_${sel.chatKey}'),
+          user: widget.user,
+          myProfile: widget.myProfile,
+          chatKey: sel.chatKey,
+          peer: sel.peer,
+          kindHint: sel.kind,
+          entityIdHint: sel.entityIdHint,
+        ),
+      );
+    }
+    return _SLineTabletSplit(list: listPane, right: right);
   }
 }
 
 // ── settings ────────────────────────────────────────────────
-class SettingsPage extends StatelessWidget {
+class _SettingEntry {
+  final String id;
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final VoidCallback action;
+  final bool danger;
+  const _SettingEntry({
+    required this.id,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    required this.action,
+    this.danger = false,
+  });
+}
+
+/// Группа строк настроек: плоская панель без рамок, теней и градиентов.
+class _SettingsGroup extends StatelessWidget {
+  final List<Widget> children;
+  const _SettingsGroup({required this.children});
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(12);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: ClipRRect(
+        borderRadius: radius,
+        child: Material(
+          color: themeCtrl.panel,
+          child: Column(mainAxisSize: MainAxisSize.min, children: children),
+        ),
+      ),
+    );
+  }
+}
+
+/// Заголовок раздела: обычный регистр, спокойный приглушённый цвет.
+class _SettingsCaption extends StatelessWidget {
+  final String text;
+  const _SettingsCaption(this.text);
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(30, 18, 16, 7),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w500,
+          color: themeCtrl.muted,
+        ),
+      ),
+    );
+  }
+}
+
+/// Одноцветная иконка в нейтральной подложке — без градиентов и «радуги».
+class _SettingsIcon extends StatelessWidget {
+  final IconData icon;
+  final bool danger;
+  const _SettingsIcon({required this.icon, this.danger = false});
+  @override
+  Widget build(BuildContext context) {
+    final color = danger ? SLineColors.danger : themeCtrl.muted;
+    return Container(
+      width: 30,
+      height: 30,
+      decoration: BoxDecoration(
+        color: danger
+            ? SLineColors.danger.withValues(alpha: 0.10)
+            : themeCtrl.input,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Icon(icon, size: 18, color: color),
+    );
+  }
+}
+
+class _SettingsChevron extends StatelessWidget {
+  const _SettingsChevron();
+  @override
+  Widget build(BuildContext context) => Icon(
+        Icons.chevron_right_rounded,
+        size: 20,
+        color: themeCtrl.muted.withValues(alpha: 0.55),
+      );
+}
+
+class SettingsPage extends StatefulWidget {
   final User user;
   final Profile? myProfile;
   final VoidCallback onRefresh;
@@ -16835,219 +20814,622 @@ class SettingsPage extends StatelessWidget {
       this.myProfile,
       required this.onRefresh});
   @override
-  Widget build(BuildContext context) {
-    final p = myProfile;
-    return SafeArea(
-      bottom: false,
-      child: AnimatedBuilder(
-        animation: themeCtrl,
-        builder: (_, __) => ListView(padding: const EdgeInsets.all(16), children: [
-          Text('Настройки',
-              style: TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w800,
-                  color: themeCtrl.text)),
-          const SizedBox(height: 16),
-          ListTile(
-            leading: _Avatar(
-                name: p?.displayName ?? 'U',
-                color: p?.colorValue ?? SLineColors.accentA,
-                url: p?.avatarUrl,
-                size: 56),
-            title: Text(p?.displayName ?? 'User',
-                style: const TextStyle(fontWeight: FontWeight.w700)),
-            subtitle: Text(p?.username.isNotEmpty == true
-                ? '@${p!.username}'
-                : (user.email ?? '')),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              if (p == null) return;
-              Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) =>
-                      ProfilePage(user: user, profile: p, isMe: true))).then((_) => onRefresh());
-            },
-          ),
-          const Divider(),
-          SwitchListTile(
-            title: const Text('Светлая тема'),
-            value: themeCtrl.light,
-            onChanged: (_) => themeCtrl.toggle(),
-          ),
-          ListTile(
-            leading: const Icon(Icons.vpn_key_outlined),
-            title: const Text('Резервные коды'),
-            subtitle: const Text('Вход без доступа к SLine'),
-            onTap: () {
-              Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => RecoveryCodesPage(user: user)));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.devices_other_outlined),
-            title: const Text('Сеансы'),
-            subtitle: const Text('Устройства, с которых выполнен вход'),
-            onTap: () {
-              Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => SessionsPage(user: user)));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.palette_outlined),
-            title: const Text('Оформление'),
-            subtitle: const Text('Цвет пузырьков и обои чата'),
-            onTap: () {
-              Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const AppearancePage()));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.dynamic_feed_outlined),
-            title: const Text('Посты'),
-            subtitle: const Text('Лента и публикация'),
-            onTap: () {
-              Navigator.of(context).push(MaterialPageRoute(
-                  builder: (_) => PostsPage(user: user, myProfile: myProfile)));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.notifications_outlined),
-            title: const Text('Уведомления'),
-            subtitle: const Text('Разрешения и звук'),
-            onTap: () async {
-              await OneSignal.Notifications.requestPermission(true);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Разрешение запрошено')));
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  /// Планшет: выбранный раздел настроек в правой панели.
+  String? _detailId;
+
+  List<_SettingEntry> _entries(BuildContext context) {
+    final user = widget.user;
+    final p = widget.myProfile;
+    return [
+      _SettingEntry(
+        id: 'accounts',
+        icon: Icons.switch_account_rounded,
+        title: 'Аккаунты',
+        subtitle: 'Добавить и переключить',
+        action: () {
+          Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => AccountsPage(user: user, myProfile: p),
+          ));
+        },
+      ),
+      _SettingEntry(
+        id: 'sessions',
+        icon: Icons.devices_other_rounded,
+        title: 'Сеансы',
+        subtitle: 'Устройства, с которых выполнен вход',
+        action: () {
+          Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => SessionsPage(user: user)));
+        },
+      ),
+      _SettingEntry(
+        id: 'secondpin',
+        icon: Icons.pin_rounded,
+        title: 'Второй пароль',
+        subtitle: 'PIN вместо кода SLine / резервного',
+        action: () {
+          Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => SecondPinSettingsPage(user: user),
+          ));
+        },
+      ),
+      _SettingEntry(
+        id: 'recovery',
+        icon: Icons.vpn_key_rounded,
+        title: 'Резервные коды',
+        subtitle: 'Вход без доступа к SLine',
+        action: () {
+          Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => RecoveryCodesPage(user: user)));
+        },
+      ),
+      _SettingEntry(
+        id: 'appearance',
+        icon: Icons.palette_rounded,
+        title: 'Оформление',
+        subtitle: 'Цвет пузырьков и обои чата',
+        action: () {
+          Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const AppearancePage()));
+        },
+      ),
+      _SettingEntry(
+        id: 'notifications',
+        icon: Icons.notifications_rounded,
+        title: 'Уведомления',
+        subtitle: 'Разрешения и звук',
+        action: () async {
+          await OneSignal.Notifications.requestPermission(true);
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Разрешение запрошено')));
+          }
+        },
+      ),
+      _SettingEntry(
+        id: 'privacy',
+        icon: Icons.lock_rounded,
+        title: 'Конфиденциальность',
+        subtitle: 'Правила доступа к сообщениям',
+        action: () {
+          showDialog(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Конфиденциальность'),
+              content: const Text(
+                  'Сообщения защищены правилами Firebase. Доступ только у авторизованных пользователей.'),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('OK')),
+              ],
+            ),
+          );
+        },
+      ),
+      _SettingEntry(
+        id: 'data',
+        icon: Icons.storage_rounded,
+        title: 'Данные и память',
+        subtitle: 'Временные файлы и кэш',
+        action: () async {
+          try {
+            final dir = await getTemporaryDirectory();
+            int bytes = 0;
+            if (await dir.exists()) {
+              await for (final f in dir.list(recursive: true)) {
+                if (f is File) bytes += await f.length();
               }
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.lock_outline),
-            title: const Text('Конфиденциальность'),
-            onTap: () {
+            }
+            final mb = (bytes / (1024 * 1024)).toStringAsFixed(1);
+            if (context.mounted) {
               showDialog(
                 context: context,
                 builder: (ctx) => AlertDialog(
-                  title: const Text('Конфиденциальность'),
-                  content: const Text(
-                      'Сообщения защищены правилами Firebase. Доступ только у авторизованных пользователей.'),
+                  title: const Text('Кэш'),
+                  content: Text('Временные файлы: $mb МБ'),
                   actions: [
                     TextButton(
                         onPressed: () => Navigator.pop(ctx),
-                        child: const Text('OK')),
+                        child: const Text('Закрыть')),
+                    TextButton(
+                        onPressed: () async {
+                          try {
+                            if (await dir.exists()) {
+                              await for (final f
+                                  in dir.list(recursive: true)) {
+                                if (f is File) await f.delete();
+                              }
+                            }
+                          } catch (_) {}
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        },
+                        child: const Text('Очистить')),
                   ],
                 ),
               );
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.storage_outlined),
-            title: const Text('Данные и память'),
-            onTap: () async {
-              try {
-                final dir = await getTemporaryDirectory();
-                int bytes = 0;
-                if (await dir.exists()) {
-                  await for (final f in dir.list(recursive: true)) {
-                    if (f is File) bytes += await f.length();
-                  }
-                }
-                final mb = (bytes / (1024 * 1024)).toStringAsFixed(1);
-                if (context.mounted) {
-                  showDialog(
-                    context: context,
-                    builder: (ctx) => AlertDialog(
-                      title: const Text('Кэш'),
-                      content: Text('Временные файлы: $mb МБ'),
-                      actions: [
-                        TextButton(
-                            onPressed: () => Navigator.pop(ctx),
-                            child: const Text('Закрыть')),
-                        TextButton(
-                            onPressed: () async {
-                              try {
-                                if (await dir.exists()) {
-                                  await for (final f
-                                      in dir.list(recursive: true)) {
-                                    if (f is File) await f.delete();
-                                  }
-                                }
-                              } catch (_) {}
-                              if (ctx.mounted) Navigator.pop(ctx);
-                            },
-                            child: const Text('Очистить')),
-                      ],
-                    ),
-                  );
-                }
-              } catch (e) {
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context)
-                      .showSnackBar(SnackBar(content: Text('$e')));
-                }
-              }
-            },
-          ),
-          ListTile(
-            leading: Icon(Icons.switch_account, color: themeCtrl.text),
-            title: const Text('Аккаунты'),
-            subtitle: const Text('Добавить и переключить'),
-            onTap: () {
-              Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => AccountsPage(user: user, myProfile: p),
-              ));
-            },
-          ),
-          ListTile(
-            leading: Icon(Icons.pin_outlined, color: themeCtrl.text),
-            title: const Text('Второй пароль'),
-            subtitle: const Text('PIN вместо кода SLine / резервного'),
-            onTap: () {
-              Navigator.of(context).push(MaterialPageRoute(
-                builder: (_) => SecondPinSettingsPage(user: user),
-              ));
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.language),
-            title: const Text('Посмотреть веб-версию'),
-            onTap: () async {
-              final url = Uri.parse('https://sigli.gleeze.com');
-              if (await canLaunchUrl(url)) {
-                await launchUrl(url, mode: LaunchMode.externalApplication);
-              }
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.info_outline),
-            title: const Text('О SLine'),
-            subtitle: const Text('Мессенджер SLine'),
-            onTap: () {
-              showAboutDialog(
-                context: context,
-                applicationName: 'SLine',
-                applicationVersion: '1.0',
-                children: const [
-                  Text('Чаты, каналы, группы, истории.'),
-                ],
-              );
-            },
-          ),
-          const Divider(),
-          ListTile(
-            leading: const Icon(Icons.logout, color: SLineColors.danger),
-            title: const Text('Выйти',
-                style: TextStyle(color: SLineColors.danger)),
-            onTap: () => FirebaseAuth.instance.signOut(),
-          ),
-        ]),
+            }
+          } catch (e) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text('$e')));
+            }
+          }
+        },
+      ),
+      _SettingEntry(
+        id: 'posts',
+        icon: Icons.dynamic_feed_rounded,
+        title: 'Посты',
+        subtitle: 'Лента и публикация',
+        action: () {
+          Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) =>
+                  PostsPage(user: user, myProfile: widget.myProfile)));
+        },
+      ),
+      _SettingEntry(
+        id: 'web',
+        icon: Icons.language_rounded,
+        title: 'Посмотреть веб-версию',
+        subtitle: 'sline-chat.web.app',
+        action: () async {
+          final url = Uri.parse('https://sline-chat.web.app');
+          if (await canLaunchUrl(url)) {
+            await launchUrl(url, mode: LaunchMode.externalApplication);
+          }
+        },
+      ),
+      _SettingEntry(
+        id: 'about',
+        icon: Icons.info_rounded,
+        title: 'О SLine',
+        subtitle: 'Мессенджер SLine',
+        action: () {
+          showAboutDialog(
+            context: context,
+            applicationName: 'SLine',
+            applicationVersion: '1.0',
+            children: const [
+              Text('Чаты, каналы, группы, истории.'),
+            ],
+          );
+        },
+      ),
+      _SettingEntry(
+        id: 'logout',
+        icon: Icons.logout_rounded,
+        title: 'Выйти',
+        action: () => FirebaseAuth.instance.signOut(),
+        danger: true,
+      ),
+    ];
+  }
+
+  void _editProfile(BuildContext context) {
+    final p = widget.myProfile;
+    if (p == null) return;
+    Navigator.of(context)
+        .push(MaterialPageRoute(
+            builder: (_) =>
+                ProfilePage(user: widget.user, profile: p, isMe: true)))
+        .then((_) => widget.onRefresh());
+  }
+
+  Widget _row(BuildContext context, _SettingEntry e, bool tablet) {
+    final selected = tablet && _detailId == e.id;
+    return Material(
+      color: selected
+          ? SLineColors.accentA.withValues(alpha: 0.08)
+          : Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          if (tablet) {
+            setState(() => _detailId = e.id);
+          } else {
+            e.action();
+          }
+        },
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+              14, e.subtitle == null ? 13 : 9, 12, e.subtitle == null ? 13 : 9),
+          child: Row(children: [
+            _SettingsIcon(icon: e.icon, danger: e.danger),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(e.title,
+                        style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w500,
+                            color: e.danger
+                                ? SLineColors.danger
+                                : themeCtrl.text)),
+                    if (e.subtitle != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(e.subtitle!,
+                            style: TextStyle(
+                                fontSize: 13, color: themeCtrl.muted)),
+                      ),
+                  ]),
+            ),
+            if (!e.danger) const _SettingsChevron(),
+          ]),
+        ),
       ),
     );
   }
+
+  Widget _group(BuildContext context, List<_SettingEntry> list, bool tablet) {
+    return _SettingsGroup(
+      children: [
+        for (var i = 0; i < list.length; i++) ...[
+          if (i > 0) const _TgRowDivider(indent: 56),
+          _row(context, list[i], tablet),
+        ],
+      ],
+    );
+  }
+
+  Widget _profileRow(BuildContext context, Profile? p, bool tablet) {
+    final selected = tablet && _detailId == 'account';
+    return Material(
+      color: selected
+          ? SLineColors.accentA.withValues(alpha: 0.08)
+          : Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          if (tablet) {
+            setState(() => _detailId = 'account');
+          } else {
+            _editProfile(context);
+          }
+        },
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+          child: Row(children: [
+            _Avatar(
+                name: p?.displayName ?? 'U',
+                color: p?.colorValue ?? SLineColors.accentA,
+                url: p?.avatarUrl,
+                size: 58),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(p?.displayName ?? 'User',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                            color: themeCtrl.text)),
+                    const SizedBox(height: 2),
+                    Text(
+                        p?.username.isNotEmpty == true
+                            ? '@${p!.username}'
+                            : (widget.user.email ??
+                                widget.user.phoneNumber ??
+                                'SLine'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 13.5, color: themeCtrl.muted)),
+                  ]),
+            ),
+            const _SettingsChevron(),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _themeRow(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          themeCtrl.toggle();
+        },
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 5, 10, 5),
+          child: Row(children: [
+            const _SettingsIcon(icon: Icons.light_mode_rounded),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text('Светлая тема',
+                  style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w500,
+                      color: themeCtrl.text)),
+            ),
+            Switch(
+              value: themeCtrl.light,
+              onChanged: (_) {
+                HapticFeedback.selectionClick();
+                themeCtrl.toggle();
+              },
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildList(BuildContext context, bool tablet) {
+    final p = widget.myProfile;
+    final entries = _entries(context);
+    List<_SettingEntry> byIds(Set<String> ids) =>
+        entries.where((e) => ids.contains(e.id)).toList();
+
+    final account = byIds({'accounts', 'sessions', 'secondpin', 'recovery'});
+    final main =
+        byIds({'appearance', 'notifications', 'privacy', 'data', 'posts'});
+    final more = byIds({'web', 'about'});
+    final logout = byIds({'logout'});
+
+    return SafeArea(
+      bottom: false,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+            child: Text('Настройки',
+                style: TextStyle(
+                    fontSize: 30,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.6,
+                    color: themeCtrl.text)),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.only(top: 4, bottom: 120),
+              children: [
+                _SettingsGroup(children: [_profileRow(context, p, tablet)]),
+                const _SettingsCaption('Аккаунт'),
+                _group(context, account, tablet),
+                const _SettingsCaption('Основные'),
+                _SettingsGroup(
+                  children: [
+                    _themeRow(context),
+                    const _TgRowDivider(indent: 56),
+                    for (var i = 0; i < main.length; i++) ...[
+                      if (i > 0) const _TgRowDivider(indent: 56),
+                      _row(context, main[i], tablet),
+                    ],
+                  ],
+                ),
+                const _SettingsCaption('Ещё'),
+                _group(context, more, tablet),
+                const SizedBox(height: 14),
+                _SettingsGroup(
+                  children: [
+                    Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          if (tablet) {
+                            setState(() => _detailId = 'logout');
+                          } else {
+                            for (final e in logout) {
+                              e.action();
+                            }
+                          }
+                        },
+                        child: const SizedBox(
+                          height: 52,
+                          child: Center(
+                            child: Text('Выйти',
+                                style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                    color: SLineColors.danger)),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDetail(BuildContext context) {
+    final id = _detailId;
+    if (id == null) {
+      return ColoredBox(
+        key: const ValueKey('settings_right_empty'),
+        color: themeCtrl.bg,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.settings_outlined,
+                    size: 44,
+                    color: themeCtrl.muted.withValues(alpha: 0.45)),
+                const SizedBox(height: 14),
+                Text('Настройки',
+                    style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w600,
+                        color: themeCtrl.text)),
+                const SizedBox(height: 6),
+                Text('Выберите раздел слева — он откроется здесь',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                        fontSize: 14, height: 1.4, color: themeCtrl.muted)),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    final p = widget.myProfile;
+    final entries = _entries(context);
+    IconData icon;
+    String title;
+    String subtitle;
+    String description;
+    String actionLabel;
+    VoidCallback action;
+    bool danger = false;
+    if (id == 'account') {
+      icon = Icons.person_outline;
+      title = p?.displayName ?? 'Профиль';
+      subtitle = p?.username.isNotEmpty == true
+          ? '@${p!.username}'
+          : (widget.user.email ?? '');
+      description = widget.user.email ?? '';
+      actionLabel = 'Редактировать профиль';
+      action = () => _editProfile(context);
+    } else {
+      _SettingEntry? entry;
+      for (final e in entries) {
+        if (e.id == id) {
+          entry = e;
+          break;
+        }
+      }
+      if (entry == null) {
+        return ColoredBox(
+          key: const ValueKey('settings_right_empty'),
+          color: themeCtrl.bg,
+          child: Center(
+            child: Text('Выберите раздел слева',
+                style: TextStyle(fontSize: 14, color: themeCtrl.muted)),
+          ),
+        );
+      }
+      icon = entry.icon;
+      title = entry.title;
+      subtitle = entry.subtitle ?? '';
+      description = entry.subtitle ?? '';
+      actionLabel = entry.danger ? 'Выйти' : 'Открыть';
+      action = entry.action;
+      danger = entry.danger;
+    }
+    return KeyedSubtree(
+      key: ValueKey('settings_right_$id'),
+      child: ColoredBox(
+        color: themeCtrl.bg,
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (id == 'account')
+                    _Avatar(
+                      name: p?.displayName ?? 'U',
+                      color: p?.colorValue ?? SLineColors.accentA,
+                      url: p?.avatarUrl,
+                      size: 92,
+                    )
+                  else
+                    Container(
+                      width: 68,
+                      height: 68,
+                      decoration: BoxDecoration(
+                        color: themeCtrl.panel,
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Icon(icon,
+                          size: 30,
+                          color: danger
+                              ? SLineColors.danger
+                              : SLineColors.accentA),
+                    ),
+                  const SizedBox(height: 16),
+                  Text(
+                    title,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 21,
+                      fontWeight: FontWeight.w700,
+                      color: themeCtrl.text,
+                    ),
+                  ),
+                  if (subtitle.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 14.5, color: themeCtrl.muted),
+                    ),
+                  ],
+                  if (description.isNotEmpty && description != subtitle) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      description,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                          fontSize: 13.5, height: 1.4, color: themeCtrl.muted),
+                    ),
+                  ],
+                  const SizedBox(height: 22),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: FilledButton(
+                      onPressed: action,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: danger
+                            ? SLineColors.danger
+                            : SLineColors.accentA,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        textStyle: const TextStyle(
+                            fontWeight: FontWeight.w600, fontSize: 15),
+                      ),
+                      child: Text(actionLabel),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tablet = slineIsTabletSplit(MediaQuery.sizeOf(context));
+    return AnimatedBuilder(
+      animation: themeCtrl,
+      builder: (_, __) {
+        final list = _buildList(context, tablet);
+        if (!tablet) return list;
+        return _SLineTabletSplit(list: list, right: _buildDetail(context));
+      },
+    );
+  }
 }
-
-
-
 
 /// Цифровая клавиатура PIN (как системная)
 class SLinePinPadPage extends StatefulWidget {
@@ -17088,9 +21470,9 @@ class _SLinePinPadPageState extends State<SLinePinPadPage> {
   @override
   Widget build(BuildContext context) {
     final dark = !themeCtrl.light;
-    final bg = dark ? const Color(0xFF0B1219) : const Color(0xFFF2F4F7);
-    final keyBg = dark ? const Color(0xFF1A2733) : const Color(0xFFE8ECF0);
-    final keyFg = dark ? Colors.white : const Color(0xFF0F1720);
+    final bg = themeCtrl.bg;
+    final keyBg = dark ? themeCtrl.input : themeCtrl.panel;
+    final keyFg = themeCtrl.text;
     Widget key(String label, {VoidCallback? onTap, Widget? child}) {
       return Material(
         color: keyBg,
@@ -17139,8 +21521,13 @@ class _SLinePinPadPageState extends State<SLinePinPadPage> {
         title: Text(widget.title, style: TextStyle(color: keyFg)),
       ),
       body: SafeArea(
-        child: Column(
-          children: [
+        child: LayoutBuilder(
+          builder: (context, cons) => SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: cons.maxHeight),
+              child: IntrinsicHeight(
+                child: Column(
+                  children: [
             const SizedBox(height: 24),
             if (widget.subtitle.isNotEmpty)
               Padding(
@@ -17181,6 +21568,10 @@ class _SLinePinPadPageState extends State<SLinePinPadPage> {
               ),
             ),
           ],
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -17498,8 +21889,7 @@ class _BindEmailPageState extends State<BindEmailPage> {
       return;
     }
     setState(() { _loading = true; _error = null; });
-    final code =
-        (100000 + (DateTime.now().millisecondsSinceEpoch % 900000)).toString();
+    final code = generateLoginCode();
     final err = await slSendLoginEmailCode(email, code);
     if (err != null) {
       if (mounted) {
@@ -18217,7 +22607,7 @@ class BotTokenPage extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: themeCtrl.light ? const Color(0xFFF0F2F5) : const Color(0xFF1C1C1E),
+              color: themeCtrl.light ? themeCtrl.input : themeCtrl.panel,
               borderRadius: BorderRadius.circular(12),
             ),
             child: SelectableText(token,
@@ -18604,7 +22994,7 @@ class _CreateChannelPageState extends State<CreateChannelPage> {
         ),
       ));
       if (inviteCode != null && mounted) {
-        final link = 'https://sigli.gleeze.com/#/join/$inviteCode';
+        final link = 'https://sline-chat.web.app/join/$inviteCode';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Ссылка: $link')),
         );
@@ -18707,12 +23097,12 @@ class _CreateChannelPageState extends State<CreateChannelPage> {
           controller: linkC,
           decoration: const InputDecoration(
             labelText: 'Ссылка',
-            prefixText: 'sigli.gleeze.com/#/channel/',
+            prefixText: 'sline-chat.web.app/@',
           ),
           onChanged: (_) => setState(() {}),
         ),
         const SizedBox(height: 8),
-        Text('https://sigli.gleeze.com/#/channel/$slug',
+        Text('https://sline-chat.web.app/@$slug',
             style: TextStyle(fontSize: 12, color: themeCtrl.muted)),
         const SizedBox(height: 16),
         SwitchListTile(
@@ -18895,12 +23285,9 @@ class _CreateGroupPageState extends State<CreateGroupPage> {
       final members = {widget.user.uid: true};
       for (final uid in selected.keys) {
         members[uid] = true;
-        try {
-          await FirebaseDatabase.instance
-              .ref('user_chat_index/$uid/$key')
-              .set(true);
-        } catch (_) {}
       }
+      // Сначала членство, потом индексы: rules разрешают писать чужой
+      // индекс только тем, кто уже состоит в группе.
       try {
         await FirebaseDatabase.instance.ref('group_members/$id').set(members);
       } catch (_) {
@@ -18912,6 +23299,13 @@ class _CreateGroupPageState extends State<CreateGroupPage> {
                 .set({'role': uid == widget.user.uid ? 'admin' : 'member'});
           } catch (_) {}
         }
+      }
+      for (final uid in selected.keys) {
+        try {
+          await FirebaseDatabase.instance
+              .ref('user_chat_index/$uid/$key')
+              .set(true);
+        } catch (_) {}
       }
       try {
         await FirebaseDatabase.instance
@@ -18938,7 +23332,7 @@ class _CreateGroupPageState extends State<CreateGroupPage> {
         ),
       ));
       if (inviteCode != null && mounted) {
-        final link = 'https://sigli.gleeze.com/#/join/$inviteCode';
+        final link = 'https://sline-chat.web.app/join/$inviteCode';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Ссылка-приглашение: $link')),
         );
@@ -19103,6 +23497,10 @@ class ChannelScreen extends StatefulWidget {
   final bool isAdmin;
   final bool isPublic;
   final String slug;
+  /// Ключ чата в chat_msgs / user_chat_index (для веб-каналов может быть g_...).
+  final String? chatKey;
+  /// Встроенный режим (правая панель планшета): без кнопки «назад».
+  final bool embedded;
   const ChannelScreen({
     super.key,
     required this.user,
@@ -19113,6 +23511,8 @@ class ChannelScreen extends StatefulWidget {
     this.isAdmin = false,
     this.isPublic = true,
     this.slug = '',
+    this.chatKey,
+    this.embedded = false,
   });
   @override
   State<ChannelScreen> createState() => _ChannelScreenState();
@@ -19127,7 +23527,10 @@ class _ChannelScreenState extends State<ChannelScreen> {
   bool muted = false;
   bool sending = false;
 
-  String get chatKey => 'c_${widget.channelId}';
+  String get chatKey {
+    final k = (widget.chatKey ?? '').trim();
+    return k.isNotEmpty ? k : 'c_${widget.channelId}';
+  }
 
   @override
   void initState() {
@@ -19233,12 +23636,14 @@ class _ChannelScreenState extends State<ChannelScreen> {
     return Scaffold(
       backgroundColor: themeCtrl.bg,
       appBar: AppBar(
+        automaticallyImplyLeading: !widget.embedded,
         titleSpacing: 0,
         title: InkWell(
           onTap: () {
             Navigator.of(context).push(MaterialPageRoute(
               builder: (_) => ChannelInfoPage(
                 channelId: widget.channelId,
+                chatKey: chatKey,
                 name: widget.channelName,
                 avatarUrl: widget.avatarUrl,
                 description: widget.description,
@@ -19279,19 +23684,33 @@ class _ChannelScreenState extends State<ChannelScreen> {
             itemCount: messages.length,
             itemBuilder: (_, i) {
               final m = messages[i];
-              return Align(
-                alignment: Alignment.centerLeft,
-                child: Container(
-                  margin: const EdgeInsets.only(bottom: 6),
-                  constraints: BoxConstraints(
-                      maxWidth: MediaQuery.of(context).size.width * 0.85),
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
-                  decoration: BoxDecoration(
-                    color: themeCtrl.bubbleThem,
-                    borderRadius: BorderRadius.circular(16),
+              return TweenAnimationBuilder<double>(
+                key: ValueKey('chmsg_${widget.channelId}_${m.id}'),
+                tween: Tween(begin: 0, end: 1),
+                duration: const Duration(milliseconds: 240),
+                curve: Curves.easeOutCubic,
+                builder: (_, t, child) => Opacity(
+                  opacity: t,
+                  child: Transform.translate(
+                    offset: Offset(-14 * (1 - t), 6 * (1 - t)),
+                    child: child,
                   ),
-                  child: Text(m.content,
-                      style: TextStyle(color: themeCtrl.text)),
+                ),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 6),
+                    constraints: BoxConstraints(
+                        maxWidth: (MediaQuery.of(context).size.width * 0.85)
+                            .clamp(220.0, 560.0)),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+                    decoration: BoxDecoration(
+                      color: themeCtrl.bubbleThem,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Text(m.content,
+                        style: TextStyle(color: themeCtrl.text)),
+                  ),
                 ),
               );
             },
@@ -19366,6 +23785,7 @@ class _ChannelScreenState extends State<ChannelScreen> {
 
 class ChannelInfoPage extends StatelessWidget {
   final String channelId;
+  final String? chatKey;
   final String name;
   final String? avatarUrl;
   final String description;
@@ -19376,6 +23796,7 @@ class ChannelInfoPage extends StatelessWidget {
   const ChannelInfoPage({
     super.key,
     required this.channelId,
+    this.chatKey,
     required this.name,
     this.avatarUrl,
     this.description = '',
@@ -19386,9 +23807,10 @@ class ChannelInfoPage extends StatelessWidget {
   });
   @override
   Widget build(BuildContext context) {
+    final k = (chatKey ?? '').trim();
     return GroupChannelInfoPage(
       user: user,
-      chatKey: 'c_$channelId',
+      chatKey: k.isNotEmpty ? k : 'c_$channelId',
       entityId: channelId,
       name: name,
       avatarUrl: avatarUrl,
@@ -19435,77 +23857,119 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
   int memberCount = 0;
   bool loading = true;
   String? adminId;
+  String? ownerId;
   String link = '';
+  bool _isChannel = false;
+  bool _isOwner = false;
+  bool _isMeAdmin = false;
+  bool _isPublic = true;
+  String _entityId = '';
+  String _root = '';
+  String _name = '';
+  String? _avatar;
+  String _description = '';
+  String _slug = '';
 
   @override
   void initState() {
     super.initState();
+    _isChannel = widget.isChannel;
+    _name = widget.name;
+    _avatar = widget.avatarUrl;
+    _description = widget.description;
+    _slug = widget.slug;
+    _isPublic = widget.isPublic;
+    _entityId = widget.entityId;
+    _isMeAdmin = widget.isAdmin;
     _load();
   }
 
   Future<void> _load() async {
     setState(() => loading = true);
     try {
-      if (widget.isChannel) {
-        final cs = await FirebaseDatabase.instance
-            .ref('channels/${widget.entityId}')
-            .get();
-        if (cs.exists && cs.value is Map) {
-          final d = Map<String, dynamic>.from(cs.value as Map);
-          adminId = (d['admin_id'] ?? '').toString();
-          final slug = (d['slug'] ?? d['username'] ?? widget.slug).toString();
-          link = slug.isNotEmpty
-              ? 'https://sigli.gleeze.com/#/channel/$slug'
-              : 'https://sigli.gleeze.com/#/channel/${widget.entityId}';
-        }
-        final ms = await FirebaseDatabase.instance
-            .ref('channel_members/${widget.entityId}')
-            .get();
-        final list = <Profile>[];
-        if (ms.exists && ms.value is Map) {
-          for (final e in (ms.value as Map).entries) {
-            final p = await loadProfile(e.key.toString());
-            if (p != null) list.add(p);
+      final uid = widget.user?.uid;
+      final info = await slResolveEntity(widget.chatKey,
+          entityIdHint: widget.entityId);
+      final entityId =
+          (info != null && info.id.isNotEmpty) ? info.id : widget.entityId;
+      final isChannel = info?.isChannel ?? widget.isChannel;
+      final name = (info?.name ?? widget.name);
+      final avatar = info?.avatarUrl ?? widget.avatarUrl;
+      final desc = (info?.description.isNotEmpty == true)
+          ? info!.description
+          : widget.description;
+      final slug = (info?.slug.isNotEmpty == true) ? info!.slug : widget.slug;
+      final pub = info?.isPublic ?? widget.isPublic;
+      final owner = info?.ownerId ?? '';
+      final adm = info?.adminId ?? '';
+      final ownerUid = owner.isNotEmpty ? owner : adm;
+      final adminUid = adm.isNotEmpty ? adm : owner;
+      var isOwner = uid != null && ownerUid.isNotEmpty && ownerUid == uid;
+      var isAdmin = widget.isAdmin ||
+          (uid != null &&
+              ((ownerUid.isNotEmpty && ownerUid == uid) ||
+                  (adminUid.isNotEmpty && adminUid == uid)));
+      if (uid != null) {
+        try {
+          final coll = isChannel ? 'channel_members' : 'group_members';
+          final ms = await FirebaseDatabase.instance
+              .ref('$coll/$entityId/$uid')
+              .get()
+              .timeout(const Duration(seconds: 6));
+          if (ms.exists) {
+            final role = ms.value is Map
+                ? ((ms.value as Map)['role']?.toString() ?? '')
+                : '';
+            if (role == 'admin') isAdmin = true;
+            if (role == 'owner') {
+              isAdmin = true;
+              isOwner = true;
+            }
           }
-        }
-        if (mounted) {
-          setState(() {
-            members = list;
-            memberCount = list.length;
-            loading = false;
-          });
-        }
-      } else {
-        final gs = await FirebaseDatabase.instance
-            .ref('groups/${widget.entityId}')
-            .get();
-        if (gs.exists && gs.value is Map) {
-          final d = Map<String, dynamic>.from(gs.value as Map);
-          adminId = (d['admin_id'] ?? '').toString();
-          final slug = (d['slug'] ?? d['username'] ?? widget.slug).toString();
-          final isPub = d['public'] != false;
-          link = isPub && slug.isNotEmpty
-              ? 'https://sigli.gleeze.com/#/g/$slug'
-              : 'https://sigli.gleeze.com/#/g/${widget.entityId}';
-        }
-        final ms = await FirebaseDatabase.instance
-            .ref('group_members/${widget.entityId}')
-            .get();
-        final list = <Profile>[];
-        if (ms.exists && ms.value is Map) {
-          for (final e in (ms.value as Map).entries) {
-            final p = await loadProfile(e.key.toString());
-            if (p != null) list.add(p);
-          }
-        }
-        if (mounted) {
-          setState(() {
-            members = list;
-            memberCount = list.length;
-            loading = false;
-          });
-        }
+        } catch (_) {}
       }
+      final newLink = slug.isNotEmpty
+          ? 'https://sline-chat.web.app/@$slug'
+          : 'https://sline-chat.web.app/join/$entityId';
+
+      // Подписчики канала видны только владельцу канала (требование).
+      final canSeeMembers = !isChannel || isOwner;
+      final list = <Profile>[];
+      if (canSeeMembers) {
+        try {
+          final coll = isChannel ? 'channel_members' : 'group_members';
+          final ms = await FirebaseDatabase.instance
+              .ref('$coll/$entityId')
+              .get()
+              .timeout(const Duration(seconds: 10));
+          if (ms.exists && ms.value is Map) {
+            for (final e in (ms.value as Map).entries) {
+              if (e.value == false) continue;
+              final p = await loadProfile(e.key.toString());
+              if (p != null) list.add(p);
+            }
+          }
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      setState(() {
+        _isChannel = isChannel;
+        _isOwner = isOwner;
+        _isMeAdmin = isAdmin;
+        _isPublic = pub;
+        _entityId = entityId;
+        _root = info?.root ?? (isChannel ? 'channels' : 'groups');
+        _name = name;
+        _avatar = avatar;
+        _description = desc;
+        _slug = slug;
+        ownerId = ownerUid.isNotEmpty ? ownerUid : null;
+        adminId = adminUid.isNotEmpty ? adminUid : null;
+        link = newLink;
+        members = list;
+        memberCount = list.length;
+        loading = false;
+      });
     } catch (_) {
       if (mounted) setState(() => loading = false);
     }
@@ -19523,7 +23987,7 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
   Future<void> _leave() async {
     final uid = widget.user?.uid;
     if (uid == null) return;
-    final label = widget.isChannel ? 'канал' : 'группу';
+    final label = _isChannel ? 'канал' : 'группу';
     final ok = await showModalBottomSheet<bool>(
           context: context,
           backgroundColor: Colors.transparent,
@@ -19540,7 +24004,7 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
                       decoration: BoxDecoration(
                         color: isLight
                             ? Colors.white
-                            : const Color(0xFF2C2C2E),
+                            : themeCtrl.panel,
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: Column(
@@ -19588,7 +24052,7 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
                       decoration: BoxDecoration(
                         color: isLight
                             ? Colors.white
-                            : const Color(0xFF2C2C2E),
+                            : themeCtrl.panel,
                         borderRadius: BorderRadius.circular(14),
                       ),
                       child: TextButton(
@@ -19612,13 +24076,14 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
         false;
     if (!ok) return;
     try {
-      if (widget.isChannel) {
+      final eid = _entityId.isNotEmpty ? _entityId : widget.entityId;
+      if (_isChannel) {
         await FirebaseDatabase.instance
-            .ref('channel_members/${widget.entityId}/$uid')
+            .ref('channel_members/$eid/$uid')
             .remove();
       } else {
         await FirebaseDatabase.instance
-            .ref('group_members/${widget.entityId}/$uid')
+            .ref('group_members/$eid/$uid')
             .remove();
       }
       await FirebaseDatabase.instance
@@ -19639,7 +24104,8 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
   Future<void> _openChannelBoosts(BuildContext context) async {
     final u = widget.user;
     if (u == null) return;
-    final id = widget.entityId;
+    final id = _entityId.isNotEmpty ? _entityId : widget.entityId;
+    final root = _root.isNotEmpty ? _root : 'channels';
 
     Future<int> ensureBoosts() async {
       final ref = FirebaseDatabase.instance.ref('tables/profiles/${u.uid}/boosts_left');
@@ -19726,12 +24192,16 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
                           });
                           final lv2 = levelOf(total);
                           await FirebaseDatabase.instance
-                              .ref('channels/$id')
-                              .update({
-                            'boost_level': lv2,
-                            'boost_total': total,
-                            if (lv2 >= 2) 'boost_badge': true,
-                          });
+                              .ref('$root/$id/boost_level')
+                              .set(lv2);
+                          await FirebaseDatabase.instance
+                              .ref('$root/$id/boost_total')
+                              .set(total);
+                          if (lv2 >= 2) {
+                            await FirebaseDatabase.instance
+                                .ref('$root/$id/boost_badge')
+                                .set(true);
+                          }
                           left = cur - 1;
                           setSt(() {});
                           if (context.mounted) {
@@ -19780,7 +24250,7 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
                           );
                           if (pick != null) {
                             await FirebaseDatabase.instance
-                                .ref('channels/$id')
+                                .ref('$root/$id')
                                 .update({
                               'cover_url': pick,
                               'avatar_url': pick,
@@ -19806,12 +24276,15 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
 
   @override
   Widget build(BuildContext context) {
-    final title = widget.isChannel ? 'Канал' : 'Группа';
-    final typeLabel = widget.isChannel
-        ? (widget.isPublic ? 'Публичный канал' : 'Приватный канал')
-        : (widget.isPublic ? 'Публичная группа' : 'Приватная группа');
-    final isMeAdmin =
-        widget.isAdmin || (adminId != null && adminId == widget.user?.uid);
+    final isChannel = _isChannel;
+    final title = isChannel ? 'Канал' : 'Группа';
+    final typeLabel = isChannel
+        ? (_isPublic ? 'Публичный канал' : 'Приватный канал')
+        : (_isPublic ? 'Публичная группа' : 'Приватная группа');
+    final isMeAdmin = _isMeAdmin ||
+        widget.isAdmin ||
+        (adminId != null && adminId == widget.user?.uid);
+    final canSeeMembers = !isChannel || _isOwner;
 
     return Scaffold(
       backgroundColor: themeCtrl.bg,
@@ -19853,15 +24326,15 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
                     ],
                   ),
                   child: _Avatar(
-                    name: widget.name,
+                    name: _name,
                     color: SLineColors.accentB,
-                    url: widget.avatarUrl,
+                    url: _avatar,
                     size: 104,
                   ),
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  widget.name,
+                  _name,
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: 22,
@@ -19874,11 +24347,11 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
                   typeLabel,
                   style: TextStyle(fontSize: 14, color: themeCtrl.muted),
                 ),
-                if (widget.slug.isNotEmpty)
+                if (_slug.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(
-                      '@${widget.slug}',
+                      '@$_slug',
                       style: TextStyle(
                         fontSize: 14,
                         color: SLineColors.accentA,
@@ -19888,7 +24361,7 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
                   ),
                 const SizedBox(height: 16),
                 // Бусты / голоса канала
-                if (widget.isChannel)
+                if (isChannel)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: SizedBox(
@@ -19908,7 +24381,7 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
                       ),
                     ),
                   ),
-                if (widget.isChannel) const SizedBox(height: 12),
+                if (isChannel) const SizedBox(height: 12),
                 // Действия: ссылка / выйти (без «В контакты»)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -19941,7 +24414,7 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
                   ),
                 ),
                 // Описание
-                if (widget.description.isNotEmpty)
+                if (_description.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
                     child: Container(
@@ -19965,7 +24438,7 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            widget.description,
+                            _description,
                             style: TextStyle(
                               fontSize: 15,
                               color: themeCtrl.text,
@@ -20014,79 +24487,83 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
                       ),
                     ),
                   ),
-                // Участники
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
-                  child: Row(
-                    children: [
-                      Text(
-                        widget.isChannel ? 'Подписчики' : 'Участники',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: themeCtrl.text,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        '$memberCount',
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: themeCtrl.muted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (loading)
-                  const Padding(
-                    padding: EdgeInsets.all(24),
-                    child: Center(child: CircularProgressIndicator()),
-                  )
-                else if (members.isEmpty)
+                // Участники / подписчики
+                // (подписчики канала видны только владельцу канала)
+                if (canSeeMembers) ...[
                   Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(
-                      'Пока никого нет',
-                      style: TextStyle(color: themeCtrl.muted),
-                    ),
-                  )
-                else
-                  ...members.map((m) {
-                    final isAdm = m.id == adminId;
-                    return ListTile(
-                      leading: _Avatar(
-                        name: m.displayName,
-                        color: m.colorValue,
-                        url: m.avatarUrl,
-                        size: 44,
-                      ),
-                      title: Text(m.displayName),
-                      subtitle: Text(
-                        isAdm
-                            ? 'админ'
-                            : (m.username.isNotEmpty
-                                ? '@${m.username}'
-                                : ''),
-                        style: TextStyle(
-                          color: isAdm
-                              ? SLineColors.accentA
-                              : themeCtrl.muted,
-                          fontSize: 13,
-                        ),
-                      ),
-                      onTap: () {
-                        if (widget.user == null) return;
-                        Navigator.of(context).push(MaterialPageRoute(
-                          builder: (_) => ProfilePage(
-                            user: widget.user!,
-                            profile: m,
-                            isMe: m.id == widget.user!.uid,
+                    padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          isChannel ? 'Подписчики' : 'Участники',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: themeCtrl.text,
                           ),
-                        ));
-                      },
-                    );
-                  }),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '$memberCount',
+                          style: TextStyle(
+                            fontSize: 14,
+                            color: themeCtrl.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (loading)
+                    const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  else if (members.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Text(
+                        'Пока никого нет',
+                        style: TextStyle(color: themeCtrl.muted),
+                      ),
+                    )
+                  else
+                    ...members.map((m) {
+                      final isAdm =
+                          m.id == adminId || m.id == ownerId;
+                      return ListTile(
+                        leading: _Avatar(
+                          name: m.displayName,
+                          color: m.colorValue,
+                          url: m.avatarUrl,
+                          size: 44,
+                        ),
+                        title: Text(m.displayName),
+                        subtitle: Text(
+                          isAdm
+                              ? 'админ'
+                              : (m.username.isNotEmpty
+                                  ? '@${m.username}'
+                                  : ''),
+                          style: TextStyle(
+                            color: isAdm
+                                ? SLineColors.accentA
+                                : themeCtrl.muted,
+                            fontSize: 13,
+                          ),
+                        ),
+                        onTap: () {
+                          if (widget.user == null) return;
+                          Navigator.of(context).push(MaterialPageRoute(
+                            builder: (_) => ProfilePage(
+                              user: widget.user!,
+                              profile: m,
+                              isMe: m.id == widget.user!.uid,
+                            ),
+                          ));
+                        },
+                      );
+                    }),
+                ],
                 if (isMeAdmin)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
@@ -20467,7 +24944,15 @@ class _ChatDoodlePainter extends CustomPainter {
 class StartChatPage extends StatefulWidget {
   final User user;
   final Profile? myProfile;
-  const StartChatPage({super.key, required this.user, this.myProfile});
+  /// Планшет: выбрать чат/сущность в правой панели вместо полного экрана.
+  final void Function(Profile p)? onTabletOpenDm;
+  final void Function(SlEntityInfo info)? onTabletPickEntity;
+  const StartChatPage(
+      {super.key,
+      required this.user,
+      this.myProfile,
+      this.onTabletOpenDm,
+      this.onTabletPickEntity});
   @override
   State<StartChatPage> createState() => _StartChatPageState();
 }
@@ -20538,6 +25023,11 @@ class _StartChatPageState extends State<StartChatPage> {
   }
 
   void _open(Profile p) {
+    if (widget.onTabletOpenDm != null) {
+      Navigator.of(context).pop();
+      widget.onTabletOpenDm!(p);
+      return;
+    }
     final key = dmPairKey(widget.user.uid, p.id);
     Navigator.of(context).pushReplacement(MaterialPageRoute(
       builder: (_) => ChatScreen(
@@ -20596,16 +25086,36 @@ class _StartChatPageState extends State<StartChatPage> {
             children: [
               if (!showSearch) ...[
                 _action(Icons.person_add_alt_1, 'Добавить контакт', () {
+                  final tabletOpen = widget.onTabletOpenDm;
+                  final tabletPick = widget.onTabletPickEntity;
                   Navigator.of(context).push(MaterialPageRoute(
                     builder: (_) => SearchPage(
                       user: widget.user,
                       myProfile: widget.myProfile,
                       onOpenChat: (p) async {
-                        await FirebaseDatabase.instance
-                            .ref('my_contacts/${widget.user.uid}/${p.id}')
-                            .set(true);
-                        if (context.mounted) _open(p);
+                        try {
+                          await FirebaseDatabase.instance
+                              .ref('my_contacts/${widget.user.uid}/${p.id}')
+                              .set(true);
+                        } catch (_) {}
+                        if (!mounted) return;
+                        if (tabletOpen != null) {
+                          Navigator.of(context).pop(); // закрыть SearchPage
+                          if (!mounted) return;
+                          Navigator.of(context).pop(); // закрыть StartChatPage
+                          tabletOpen(p);
+                        } else {
+                          _open(p);
+                        }
                       },
+                      onPickEntity: tabletPick != null
+                          ? (info) {
+                              Navigator.of(context).pop(); // закрыть SearchPage
+                              if (!mounted) return;
+                              Navigator.of(context).pop(); // закрыть StartChatPage
+                              tabletPick(info);
+                            }
+                          : null,
                     ),
                   ));
                 }),
@@ -20786,13 +25296,75 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
     }
   }
 
+  Widget _giftSectionTitle(String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
+        child: Text(text.toUpperCase(),
+            style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.8,
+                color: themeCtrl.muted)),
+      );
+
+  Widget _giftGrid(List<GiftDef> items) => GridView.builder(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        itemCount: items.length,
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 4,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 0.86,
+        ),
+        itemBuilder: (_, i) {
+          final g = items[i];
+          final can = scoinBal >= g.cost;
+          return InkWell(
+            onTap: () => widget.onGiftId(g.id),
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              decoration: BoxDecoration(
+                color: themeCtrl.input,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                    color: g.collectible
+                        ? SLineColors.accentA.withValues(alpha: 0.5)
+                        : themeCtrl.line),
+              ),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(g.emoji, style: const TextStyle(fontSize: 28)),
+                  const SizedBox(height: 2),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Text(g.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                            color: themeCtrl.text)),
+                  ),
+                  Text('${g.cost} SCoin',
+                      style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: can ? SLineColors.accentA : themeCtrl.muted)),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+
   @override
   Widget build(BuildContext context) {
     final h = MediaQuery.of(context).size.height * 0.55;
     return Container(
       height: h,
       decoration: BoxDecoration(
-        color: themeCtrl.light ? Colors.white : const Color(0xFF1C1C1E),
+        color: themeCtrl.panel,
         borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
       ),
       child: Column(children: [
@@ -20889,22 +25461,11 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
                                       .withValues(alpha: 0.15),
                                   borderRadius: BorderRadius.circular(20),
                                 ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Text('SL',
-                                        style: TextStyle(
-                                            fontWeight: FontWeight.w900,
-                                            fontSize: 11,
-                                            color: SLineColors.accentA)),
-                                    const SizedBox(width: 6),
-                                    Text('$scoinBal',
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.w800,
-                                            fontSize: 14,
-                                            color: SLineColors.accentA)),
-                                  ],
-                                ),
+                                child: Text('$scoinBal SCoin',
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 13,
+                                        color: SLineColors.accentA)),
                               ),
                               if (widget.onWallet != null) ...[
                                 const SizedBox(width: 8),
@@ -20920,48 +25481,14 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
                           ),
                         ),
                         Expanded(
-                          child: GridView.count(
-                            padding: const EdgeInsets.all(12),
-                            crossAxisCount: 4,
-                            mainAxisSpacing: 10,
-                            crossAxisSpacing: 10,
+                          child: ListView(
+                            padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
                             children: [
-                              for (final g in SLineGifts.items)
-                                InkWell(
-                                  onTap: () => widget.onGiftId(g.$1),
-                                  borderRadius: BorderRadius.circular(14),
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      color: themeCtrl.input,
-                                      borderRadius: BorderRadius.circular(14),
-                                      border:
-                                          Border.all(color: themeCtrl.line),
-                                    ),
-                                    child: Column(
-                                      mainAxisAlignment:
-                                          MainAxisAlignment.center,
-                                      children: [
-                                        Text(g.$2,
-                                            style: const TextStyle(
-                                                fontSize: 28)),
-                                        const SizedBox(height: 2),
-                                        Text(g.$3,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                                fontSize: 10,
-                                                color: themeCtrl.muted)),
-                                        Text('${g.$4} SL',
-                                            style: TextStyle(
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.w700,
-                                                color: scoinBal >= g.$4
-                                                    ? SLineColors.accentA
-                                                    : themeCtrl.muted)),
-                                      ],
-                                    ),
-                                  ),
-                                ),
+                              _giftSectionTitle('Обычные'),
+                              _giftGrid(SLineGifts.regular),
+                              const SizedBox(height: 10),
+                              _giftSectionTitle('Коллекционные'),
+                              _giftGrid(SLineGifts.collectible),
                             ],
                           ),
                         ),
