@@ -3705,10 +3705,16 @@ class SCoin {
     final ref = FirebaseDatabase.instance.ref('tables/profiles/$uid');
     try {
       final probe = await ref.get();
-      if (!probe.exists) return;
+      if (!probe.exists || probe.value is! Map) return;
+      final probeMap = Map<dynamic, dynamic>.from(probe.value as Map);
       await ref.runTransaction((raw) {
-        if (raw is! Map) return Transaction.abort();
-        final out = Map<Object?, Object?>.from(raw);
+        // Первый вызов транзакции RTDB приходит с raw == null, даже если узел
+        // существует (локальный кэш пуст). Возвращаем значение из probe —
+        // сервер сверит хэш и повторит вызов с реальными данными.
+        if (raw != null && raw is! Map) return Transaction.abort();
+        final out = raw is Map
+            ? Map<Object?, Object?>.from(raw)
+            : Map<Object?, Object?>.from(probeMap);
         final now = DateTime.now().millisecondsSinceEpoch;
         out['slcoin'] = n;
         out['scoin'] = n;
@@ -3724,27 +3730,34 @@ class SCoin {
       {bool requireFunds = false}) async {
     if (delta == 0) return balance(uid);
     final ref = FirebaseDatabase.instance.ref('tables/profiles/$uid');
+    Map<dynamic, dynamic>? probeMap;
     try {
       final probe = await ref.get();
       if (!probe.exists || probe.value is! Map) return -1;
+      probeMap = Map<dynamic, dynamic>.from(probe.value as Map);
     } catch (_) {
       return -1;
     }
     try {
       final tx = await ref.runTransaction((raw) {
-        if (raw is! Map) return Transaction.abort();
-        final cur = _fromMap(Map<dynamic, dynamic>.from(raw));
+        // null на первом вызове — нормальное поведение RTDB-транзакции
+        // (локальный кэш ещё пуст). Считаем от probe, сервер повторит с
+        // актуальным значением и закоммитит результат.
+        if (raw != null && raw is! Map) return Transaction.abort();
+        final base = raw is Map
+            ? Map<Object?, Object?>.from(raw)
+            : Map<Object?, Object?>.from(probeMap!);
+        final cur = _fromMap(base);
         if (requireFunds && cur + delta < 0) {
           return Transaction.abort();
         }
         final next = (cur + delta).clamp(0, _maxBalance);
-        final out = Map<Object?, Object?>.from(raw);
         final now = DateTime.now().millisecondsSinceEpoch;
-        out['slcoin'] = next;
-        out['scoin'] = next;
-        out['scoin_updated'] = now;
-        out['slcoin_updated'] = now;
-        return Transaction.success(out);
+        base['slcoin'] = next;
+        base['scoin'] = next;
+        base['scoin_updated'] = now;
+        base['slcoin_updated'] = now;
+        return Transaction.success(base);
       }, applyLocally: false);
       if (!tx.committed) return -1;
       final v = tx.snapshot.value;
@@ -3765,22 +3778,26 @@ class SCoin {
     if (amount <= 0 || claimKey.isEmpty) return -1;
     claimKey = _safeClaimKey(claimKey);
     final ref = FirebaseDatabase.instance.ref('tables/profiles/$uid');
+    Map<dynamic, dynamic>? probeMap;
     try {
       final probe = await ref.get();
       if (!probe.exists || probe.value is! Map) return -1;
+      probeMap = Map<dynamic, dynamic>.from(probe.value as Map);
     } catch (_) {
       return -1;
     }
     try {
       final tx = await ref.runTransaction((raw) {
-        if (raw is! Map) return Transaction.abort();
-        final m = Map<Object?, Object?>.from(raw);
+        if (raw != null && raw is! Map) return Transaction.abort();
+        final m = raw is Map
+            ? Map<Object?, Object?>.from(raw)
+            : Map<Object?, Object?>.from(probeMap!);
         final claimsRaw = m['wallet_claims'];
         final claims = claimsRaw is Map
             ? Map<Object?, Object?>.from(claimsRaw)
             : <Object?, Object?>{};
         if (_giftBool(claims[claimKey])) return Transaction.abort();
-        final cur = _fromMap(Map<dynamic, dynamic>.from(raw));
+        final cur = _fromMap(m);
         final next = (cur + amount).clamp(0, _maxBalance);
         final now = DateTime.now().millisecondsSinceEpoch;
         m['slcoin'] = next;
@@ -3826,8 +3843,10 @@ class SCoin {
       final hasWallet = cur.containsKey('slcoin') || cur.containsKey('scoin');
       if (hasWallet && _fromMap(cur) > 0) return _fromMap(cur);
       final tx = await ref.runTransaction((raw) {
-        if (raw is! Map) return Transaction.abort();
-        final m = Map<dynamic, dynamic>.from(raw);
+        if (raw != null && raw is! Map) return Transaction.abort();
+        final m = raw is Map
+            ? Map<dynamic, dynamic>.from(raw)
+            : Map<dynamic, dynamic>.from(cur);
         if (_giftBool(m['scoin_granted'])) return Transaction.abort();
         final has = m.containsKey('slcoin') || m.containsKey('scoin');
         if (has && _fromMap(m) > 0) return Transaction.abort();
@@ -3939,11 +3958,14 @@ Future<int?> sellOwnedGiftMobile(String uid, String instanceId) async {
   Map<dynamic, dynamic>? captured;
   try {
     final tx = await ref.runTransaction((raw) {
+      // null на первом вызове — кэш пуст; success(null) заставит сервер
+      // повторить вызов с реальной записью и затем удалить её.
+      if (raw == null) return Transaction.success(null);
       if (raw is! Map) return Transaction.abort();
       captured = Map<dynamic, dynamic>.from(raw);
       return Transaction.success(null);
     }, applyLocally: false);
-    if (!tx.committed) return null;
+    if (!tx.committed || captured == null) return null;
   } catch (_) {
     return null;
   }
@@ -4028,11 +4050,14 @@ Future<bool> cancelScoinTransferPending({
   final ref = FirebaseDatabase.instance
       .ref('gift_offers/$toUid/$txId/$fromUid');
   try {
+    var removed = false;
     final tx = await ref.runTransaction((raw) {
+      if (raw == null) return Transaction.success(null);
       if (raw is! Map) return Transaction.abort();
+      removed = true;
       return Transaction.success(null);
     }, applyLocally: false);
-    if (!tx.committed) return false;
+    if (!tx.committed || !removed) return false;
     await SCoin.claimCredit(fromUid, amount, 'transfer_cancel_$txId');
     return true;
   } catch (_) {
@@ -4063,12 +4088,15 @@ Future<int> claimIncomingTransfers(String uid) async {
         if (amount <= 0 || amount > SCoin._maxBalance) continue;
         final ref = FirebaseDatabase.instance
             .ref('gift_offers/$uid/$txKey/$fromUid');
+        var removed = false;
         try {
           final tx = await ref.runTransaction((raw) {
+            if (raw == null) return Transaction.success(null);
             if (raw is! Map) return Transaction.abort();
+            removed = true;
             return Transaction.success(null);
           }, applyLocally: false);
-          if (!tx.committed) continue;
+          if (!tx.committed || !removed) continue;
         } catch (_) {
           continue;
         }
@@ -11523,14 +11551,9 @@ class _ProfilePageState extends State<ProfilePage> {
     final def = SLineGifts.byId(id);
     if (def == null) return;
     final uid = widget.user.uid;
-    final peerUid = widget.profile.id;
-    if (peerUid == uid) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-            content: Text('Нельзя отправить подарок самому себе')));
-      }
-      return;
-    }
+    // Для своего профиля получатель — всегда текущий пользователь
+    // (подарок себе: сообщение в «Избранное», подарок в свой инвентарь).
+    final peerUid = widget.isMe ? uid : widget.profile.id;
     final key = dmPairKey(uid, peerUid);
     final ref = chatMsgsRef(key).push();
     final instanceId = newGiftInstanceId(uid);
@@ -11542,9 +11565,15 @@ class _ProfilePageState extends State<ProfilePage> {
     final ok = await SCoin.spend(uid, def.cost);
     if (!ok) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Недостаточно SCoin (нужно ${def.cost})')),
-        );
+        final b = await SCoin.balance(uid);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+                content: Text(b < def.cost
+                    ? 'Недостаточно SCoin: нужно ${def.cost}, у вас $b'
+                    : 'Не удалось списать ${def.cost} SCoin (проверьте подтверждение аккаунта и подключение)')),
+          );
+        }
       }
       return;
     }
@@ -11735,6 +11764,23 @@ class _ProfilePageState extends State<ProfilePage> {
                     style: TextStyle(
                         fontSize: 14, color: themeCtrl.muted)),
               const SizedBox(height: 16),
+              if (widget.isMe) ...[
+                  // Свой профиль: подарок себе (в «Избранное» и в инвентарь).
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        _ProfileActionChip(
+                          icon: Icons.card_giftcard_rounded,
+                          label: 'Подарить себе',
+                          onTap: _sendGiftFromProfile,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                ],
               if (!widget.isMe) ...[
                   // Кнопки как в Telegram: круглые иконки с подписями
                   Padding(
@@ -13187,7 +13233,8 @@ class _ChatScreenState extends State<ChatScreen> {
         }
       }
       if (gift != null) {
-        if (_isGroupOrChannel || widget.peer.isSaved) {
+        // Личные чаты и «Избранное» (подарок себе) — можно; группы/каналы — нет.
+        if (_isGroupOrChannel) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                 content: Text('Подарки доступны только в личных чатах')));
@@ -13201,9 +13248,13 @@ class _ChatScreenState extends State<ChatScreen> {
         final spentOk = await SCoin.spend(widget.user.uid, giftDef.cost);
         if (!spentOk) {
           if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                content:
-                    Text('Недостаточно SCoin (нужно ${giftDef.cost})')));
+            final b = await SCoin.balance(widget.user.uid);
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                  content: Text(b < giftDef.cost
+                      ? 'Недостаточно SCoin: нужно ${giftDef.cost}, у вас $b'
+                      : 'Не удалось списать ${giftDef.cost} SCoin (проверьте подтверждение аккаунта и подключение)')));
+            }
           }
           return false;
         }
@@ -16284,7 +16335,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _sendPaidGift(String giftId) async {
-    if (widget.peer.isSaved || _isGroupOrChannel) {
+    if (_isGroupOrChannel) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
             content: Text('Подарки доступны только в личных чатах')));
@@ -16502,11 +16553,19 @@ class _ChatScreenState extends State<ChatScreen> {
                     child: ElevatedButton(
                       onPressed: () async {
                         final peer = widget.peer;
-                        if (peer.isSaved || _isGroupOrChannel) {
+                        if (_isGroupOrChannel) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
                                 content: Text(
                                     'Переводы доступны только в личных чатах')),
+                          );
+                          return;
+                        }
+                        if (peer.isSaved || peer.id == uid) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                                content:
+                                    Text('Нельзя перевести SCoin самому себе')),
                           );
                           return;
                         }
