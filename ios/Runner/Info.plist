@@ -32,6 +32,8 @@
 	<string>Приложению нужен доступ к микрофону для записи видео и звонков</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Приложению нужен доступ к галерее для выбора фото и видео</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Доступ к галерее нужен, чтобы сохранять фото и видео из SLine.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

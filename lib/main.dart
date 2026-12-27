@@ -462,7 +462,7 @@ class SLineGlass extends StatelessWidget {
         (isLight
             ? Colors.white.withValues(alpha: 0.18)
             : const Color(0xFF1C1C1E).withValues(alpha: 0.22));
-    final corner = r.topLeft.x > 0 ? r.topLeft.x : 16.0;
+    final corner = radius == null ? 16.0 : r.topLeft.x;
     final rim = isLight
         ? Colors.white.withValues(alpha: 0.55)
         : Colors.white.withValues(alpha: 0.16);
@@ -517,6 +517,209 @@ class SLineGlass extends StatelessWidget {
   }
 }
 
+/// Жидкое стекло включаем только на iPhone/iOS — Android выглядит как раньше.
+bool get slineUseLiquidGlass => Platform.isIOS;
+
+Color slineGlassBarTint() => themeCtrl.light
+    ? Colors.white.withValues(alpha: 0.42)
+    : const Color(0xFF1C1C1E).withValues(alpha: 0.42);
+
+/// Шапка раздела: на iOS — жидкое стекло, на Android — обычный Padding.
+class SLineGlassHeader extends StatelessWidget {
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final BorderRadius? radius;
+  const SLineGlassHeader({
+    super.key,
+    required this.child,
+    this.padding = EdgeInsets.zero,
+    this.radius,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!slineUseLiquidGlass) {
+      return Padding(padding: padding, child: child);
+    }
+    return SLineGlass(
+      radius: radius ?? const BorderRadius.vertical(bottom: Radius.circular(20)),
+      tint: slineGlassBarTint(),
+      border: Border(
+        bottom: BorderSide(color: themeCtrl.line, width: 0.6),
+      ),
+      child: Padding(padding: padding, child: child),
+    );
+  }
+}
+
+
+/// Стеклянная «пилюля» (только iOS; на Android возвращает исходный виджет).
+Widget slineGlassPill({
+  Key? key,
+  required Widget child,
+  BorderRadius? radius,
+  Color? tint,
+  Border? border,
+}) {
+  if (!slineUseLiquidGlass) return child;
+  return SLineGlass(
+    key: key,
+    radius: radius ?? BorderRadius.circular(21),
+    tint: tint,
+    border: border,
+    child: child,
+  );
+}
+
+/// Поле ввода в композере: iOS — стекло, Android — прежний контейнер.
+Widget slineComposerInput({required Widget child}) {
+  if (slineUseLiquidGlass) {
+    return SLineGlass(
+      radius: BorderRadius.circular(21),
+      tint: themeCtrl.light
+          ? Colors.white.withValues(alpha: 0.30)
+          : Colors.white.withValues(alpha: 0.08),
+      border: Border.all(
+        color: themeCtrl.light
+            ? Colors.white.withValues(alpha: 0.45)
+            : Colors.white.withValues(alpha: 0.16),
+        width: 0.7,
+      ),
+      child: child,
+    );
+  }
+  return Container(
+    constraints: const BoxConstraints(minHeight: 42),
+    decoration: BoxDecoration(
+      color: themeCtrl.input,
+      borderRadius: BorderRadius.circular(21),
+      border: Border.all(color: themeCtrl.line, width: 0.7),
+    ),
+    child: child,
+  );
+}
+
+/// Верхняя шапка чата/канала: iOS — жидкое стекло, Android — прежний blur.
+Widget slineGlassTopBar({required Widget child}) {
+  if (slineUseLiquidGlass) {
+    return SLineGlass(
+      radius: BorderRadius.zero,
+      tint: slineGlassBarTint(),
+      border: Border(
+        bottom: BorderSide(color: themeCtrl.line, width: 0.7),
+      ),
+      child: child,
+    );
+  }
+  return ClipRect(
+    child: BackdropFilter(
+      filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+      child: child,
+    ),
+  );
+}
+
+/// Обычная шапка страницы: iOS — жидкое стекло, Android — прежний AppBar.
+PreferredSizeWidget slineGlassAppBar({
+  required Widget title,
+  List<Widget>? actions,
+  Widget? leading,
+  bool automaticallyImplyLeading = true,
+  bool centerTitle = false,
+  Color? backgroundColor,
+  Color? foregroundColor,
+}) {
+  if (!slineUseLiquidGlass) {
+    return AppBar(
+      title: title,
+      actions: actions,
+      leading: leading,
+      automaticallyImplyLeading: automaticallyImplyLeading,
+      centerTitle: centerTitle,
+      backgroundColor: backgroundColor,
+      foregroundColor: foregroundColor,
+    );
+  }
+  return PreferredSize(
+    preferredSize: const Size.fromHeight(kToolbarHeight),
+    child: slineGlassTopBar(
+      child: AppBar(
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.transparent,
+        title: title,
+        actions: actions,
+        leading: leading,
+        automaticallyImplyLeading: automaticallyImplyLeading,
+        centerTitle: centerTitle,
+        foregroundColor: foregroundColor,
+      ),
+    ),
+  );
+}
+
+
+/// Нижняя шторка: iOS — жидкое стекло, Android — прежняя поверхность.
+Widget slineGlassSheet({
+  required Widget child,
+  BorderRadius? radius,
+}) {
+  final r = radius ?? const BorderRadius.vertical(top: Radius.circular(22));
+  if (!slineUseLiquidGlass) {
+    return ClipRRect(borderRadius: r, child: child);
+  }
+  return ClipRRect(
+    borderRadius: r,
+    child: SLineGlass(
+      radius: r,
+      tint: slineGlassBarTint(),
+      child: child,
+    ),
+  );
+}
+
+/// Растягивающаяся шапка SliverAppBar: при сворачивании на iOS под текстом
+/// проявляется жидкое стекло, на Android шапка остаётся прежней.
+Widget slineGlassSliverFlexible({required Widget child}) {
+  if (!slineUseLiquidGlass) return child;
+  return Builder(
+    builder: (ctx) {
+      final s = ctx
+          .dependOnInheritedWidgetOfExactType<FlexibleSpaceBarSettings>();
+      if (s == null) return child;
+      final range = s.maxExtent - s.minExtent;
+      final t = range <= 0
+          ? 0.0
+          : ((s.maxExtent - s.currentExtent) / range).clamp(0.0, 1.0);
+      final opacity = ((t - 0.35) / 0.65).clamp(0.0, 1.0).toDouble();
+      if (opacity <= 0.01) return child;
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          child,
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            height: kToolbarHeight + MediaQuery.of(ctx).padding.top,
+            child: IgnorePointer(
+              child: Opacity(
+                opacity: opacity,
+                child: SLineGlass(
+                  radius: BorderRadius.zero,
+                  tint: slineGlassBarTint(),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
 
 /// Нижняя панель 1в1 Telegram iOS:
 /// - настоящее размытие (BackdropFilter)
@@ -818,6 +1021,42 @@ class _TgIosBottomBar extends StatelessWidget {
         final isTablet = slineIsTabletSplit(MediaQuery.sizeOf(context));
         final bottomInset = MediaQuery.paddingOf(context).bottom;
         final barH = isTablet ? 52.0 : 56.0;
+        final content = Padding(
+          padding: EdgeInsets.only(bottom: bottomInset),
+          child: SizedBox(
+            height: barH,
+            child: Row(
+              children: [
+                for (var i = 0; i < _items.length; i++)
+                  Expanded(
+                    child: _TgBottomTab(
+                      icon: _items[i].$1,
+                      label: _items[i].$2,
+                      selected: index == i,
+                      badge: badges[i] ?? 0,
+                      compact: isTablet,
+                      onTap: () => onChanged(i),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+        if (slineUseLiquidGlass) {
+          return SLineGlass(
+            radius: const BorderRadius.vertical(top: Radius.circular(22)),
+            tint: slineGlassBarTint(),
+            border: Border(
+              top: BorderSide(
+                color: themeCtrl.light
+                    ? Colors.white.withValues(alpha: 0.55)
+                    : Colors.white.withValues(alpha: 0.16),
+                width: 0.7,
+              ),
+            ),
+            child: content,
+          );
+        }
         return DecoratedBox(
           decoration: BoxDecoration(
             color: themeCtrl.panel,
@@ -825,27 +1064,7 @@ class _TgIosBottomBar extends StatelessWidget {
               top: BorderSide(color: themeCtrl.line, width: 0.5),
             ),
           ),
-          child: Padding(
-            padding: EdgeInsets.only(bottom: bottomInset),
-            child: SizedBox(
-              height: barH,
-              child: Row(
-                children: [
-                  for (var i = 0; i < _items.length; i++)
-                    Expanded(
-                      child: _TgBottomTab(
-                        icon: _items[i].$1,
-                        label: _items[i].$2,
-                        selected: index == i,
-                        badge: badges[i] ?? 0,
-                        compact: isTablet,
-                        onTap: () => onChanged(i),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
+          child: content,
         );
       },
     );
@@ -885,6 +1104,58 @@ class _TgBottomTabState extends State<_TgBottomTab> {
     final on = widget.selected;
     final color = on ? SLineColors.accentA : themeCtrl.muted;
     final iconSize = widget.compact ? 23.0 : 24.0;
+    final column = Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            Icon(widget.icon, size: iconSize, color: color),
+            if (widget.badge > 0)
+              Positioned(
+                top: -5,
+                left: 14,
+                child: Container(
+                  constraints: const BoxConstraints(minWidth: 16),
+                  height: 16,
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: SLineColors.danger,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: themeCtrl.panel,
+                      width: 1.5,
+                    ),
+                  ),
+                  child: Text(
+                    widget.badge > 99 ? '99+' : '${widget.badge}',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
+                      height: 1.1,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        SizedBox(height: widget.compact ? 2 : 3),
+        Text(
+          widget.label,
+          maxLines: 1,
+          overflow: TextOverflow.clip,
+          style: TextStyle(
+            fontSize: widget.compact ? 10.5 : 11,
+            fontWeight: on ? FontWeight.w600 : FontWeight.w500,
+            letterSpacing: 0.1,
+            color: color,
+            height: 1.15,
+          ),
+        ),
+      ],
+    );
     return Semantics(
       button: true,
       selected: on,
@@ -898,58 +1169,25 @@ class _TgBottomTabState extends State<_TgBottomTab> {
         child: AnimatedOpacity(
           opacity: _pressed ? 0.55 : 1,
           duration: const Duration(milliseconds: 90),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Icon(widget.icon, size: iconSize, color: color),
-                  if (widget.badge > 0)
-                    Positioned(
-                      top: -5,
-                      left: 14,
-                      child: Container(
-                        constraints: const BoxConstraints(minWidth: 16),
-                        height: 16,
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: SLineColors.danger,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: themeCtrl.panel,
-                            width: 1.5,
-                          ),
-                        ),
-                        child: Text(
-                          widget.badge > 99 ? '99+' : '${widget.badge}',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 9.5,
-                            fontWeight: FontWeight.w600,
-                            height: 1.1,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              SizedBox(height: widget.compact ? 2 : 3),
-              Text(
-                widget.label,
-                maxLines: 1,
-                overflow: TextOverflow.clip,
-                style: TextStyle(
-                  fontSize: widget.compact ? 10.5 : 11,
-                  fontWeight: on ? FontWeight.w600 : FontWeight.w500,
-                  letterSpacing: 0.1,
-                  color: color,
-                  height: 1.15,
-                ),
-              ),
-            ],
-          ),
+          child: slineUseLiquidGlass
+              ? AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: on
+                        ? SLineColors.accentA.withValues(alpha: 0.13)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(16),
+                    border: on
+                        ? Border.all(
+                            color: Colors.white.withValues(alpha: 0.28),
+                            width: 0.6)
+                        : null,
+                  ),
+                  child: column,
+                )
+              : column,
         ),
       ),
     );
@@ -2063,6 +2301,59 @@ class _SLinePageTransitionsBuilder extends PageTransitionsBuilder {
   }
 }
 
+class SLineChatRoute<T> extends PageRoute<T> {
+  final WidgetBuilder builder;
+  SLineChatRoute({required this.builder, super.settings});
+
+  @override
+  bool get opaque => false;
+
+  @override
+  bool get allowSnapshotting => false;
+
+  @override
+  Color? get barrierColor => null;
+
+  @override
+  String? get barrierLabel => null;
+
+  @override
+  bool get barrierDismissible => false;
+
+  @override
+  bool get maintainState => true;
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 260);
+
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 220);
+
+  @override
+  bool canTransitionFrom(TransitionRoute<dynamic> previousRoute) => false;
+
+  @override
+  Widget buildPage(BuildContext context, Animation<double> animation,
+      Animation<double> secondaryAnimation) {
+    return builder(context);
+  }
+
+  @override
+  Widget buildTransitions(BuildContext context, Animation<double> animation,
+      Animation<double> secondaryAnimation, Widget child) {
+    final curved = CurvedAnimation(
+      parent: animation,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    return SlideTransition(
+      position: Tween<Offset>(begin: const Offset(1, 0), end: Offset.zero)
+          .animate(curved),
+      child: child,
+    );
+  }
+}
+
 class _Err extends StatelessWidget {
   final String m;
   const _Err(this.m);
@@ -2334,7 +2625,7 @@ Future<void> openSlineUsernameLink(
         final id = e.key.toString();
         if (!context.mounted) return;
         final adminId = (d['admin_id'] ?? d['owner_id'] ?? '').toString();
-        await Navigator.of(context).push(MaterialPageRoute(
+        await Navigator.of(context).push(SLineChatRoute(
           builder: (_) => ChannelScreen(
             user: user,
             channelId: id,
@@ -2403,7 +2694,7 @@ Future<void> openSlineUsernameLink(
           color: '#6D5DF6',
           bio: (d['admin_id'] ?? d['owner_id'] ?? '').toString(),
         );
-        await Navigator.of(context).push(MaterialPageRoute(
+        await Navigator.of(context).push(SLineChatRoute(
           builder: (_) => ChatScreen(
             user: user,
             peer: peer,
@@ -7043,8 +7334,7 @@ class SLineLegalDocScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFFF7F8FC),
-      appBar: AppBar(
-        elevation: 0,
+      appBar: slineGlassAppBar(
         backgroundColor: Colors.white,
         foregroundColor: Colors.black87,
         title: Text(
@@ -7864,8 +8154,6 @@ class _ChatsPageState extends State<ChatsPage> {
   final Set<String> pinnedKeys = {};
   final Set<String> archivedKeys = {};
   final Set<String> mutedKeys = {};
-  /// 0 = истории полностью, 1 = схлопнуты (анимация при скролле как в TG)
-  double _storiesCollapse = 0;
   /// Режим выделения чатов (как в TG)
   bool selectMode = false;
   final Set<String> selectedKeys = {};
@@ -9127,7 +9415,7 @@ class _ChatsPageState extends State<ChatsPage> {
           } catch (_) {}
         }
         if (!mounted) return;
-        Navigator.of(context).push(MaterialPageRoute(
+        Navigator.of(context).push(SLineChatRoute(
           builder: (_) => ChannelScreen(
             user: widget.user,
             channelId: id,
@@ -9149,7 +9437,7 @@ class _ChatsPageState extends State<ChatsPage> {
               firstName: 'Группа',
               username: 'group',
               color: '#6D5DF6');
-      Navigator.of(context).push(MaterialPageRoute(
+      Navigator.of(context).push(SLineChatRoute(
           builder: (_) => ChatScreen(
               user: widget.user,
               peer: peer,
@@ -9162,7 +9450,7 @@ class _ChatsPageState extends State<ChatsPage> {
             id: c.peerId,
             firstName: 'User',
             username: c.peerId.substring(0, c.peerId.length.clamp(0, 6)));
-    Navigator.of(context).push(MaterialPageRoute(
+    Navigator.of(context).push(SLineChatRoute(
         builder: (_) => ChatScreen(
             user: widget.user,
             peer: c.isSaved ? Profile.saved(widget.user.uid) : peer,
@@ -9337,7 +9625,7 @@ class _ChatsPageState extends State<ChatsPage> {
               if (tablet) {
                 openChat(preview);
               } else {
-                Navigator.of(context).push(MaterialPageRoute(
+                Navigator.of(context).push(SLineChatRoute(
                     builder: (_) => ChatScreen(
                         user: widget.user,
                         peer: preview.peer!,
@@ -9365,114 +9653,27 @@ class _ChatsPageState extends State<ChatsPage> {
         children: [
           if (_securityAlert != null) _buildSecurityBanner(),
           Expanded(
-            child: NotificationListener<ScrollNotification>(
-              onNotification: (n) {
-                if (n is ScrollUpdateNotification && n.depth == 0) {
-                  final dy = n.scrollDelta ?? 0;
-                  final next =
-                      (_storiesCollapse + dy / 90.0).clamp(0.0, 1.0);
-                  if ((next - _storiesCollapse).abs() > 0.01) {
-                    setState(() => _storiesCollapse = next);
-                  }
-                }
-                return false;
-              },
-              child: CustomScrollView(
+            child: CustomScrollView(
               slivers: [
-                // Шапка «Чаты» + кнопки сжимается вместе с историями
-                if (_storiesCollapse < 0.98)
-                  ...[
-                SliverToBoxAdapter(
-                  child: Opacity(
-                    opacity: (1 - _storiesCollapse).clamp(0.0, 1.0),
-                    child: Transform.translate(
-                      offset: Offset(0, -12 * _storiesCollapse),
-                      child: Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
-                    child: Row(children: [
-                      if (selectMode) ...[
-                        TextButton(
-                          onPressed: _exitSelect,
-                          child: const Text('Готово'),
-                        ),
-                        Expanded(
-                          child: Text(
-                            selectedKeys.isEmpty
-                                ? 'Выберите чаты'
-                                : 'Выбрано: ${selectedKeys.length}',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                                fontSize: 16.5,
-                                fontWeight: FontWeight.w700,
-                                color: themeCtrl.text),
-                          ),
-                        ),
-                        const SizedBox(width: 56),
-                      ] else ...[
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('Чаты',
-                                  style: TextStyle(
-                                      fontSize: 30,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: -0.6,
-                                      color: themeCtrl.text)),
-                              Padding(
-                                padding: const EdgeInsets.only(top: 1),
-                                child: Text(
-                                  '${items.length} ${_tgChatsWord(items.length)}',
-                                  style: TextStyle(
-                                      fontSize: 12.5, color: themeCtrl.muted),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        _TgHeaderAction(
-                            icon: Icons.search_rounded, onTap: _openSearch),
-                        const SizedBox(width: 8),
-                        _TgHeaderAction(
-                            icon: Icons.edit_square,
-                            onTap: _showCreateMenu,
-                            filled: true),
-                      ],
-                    ]),
+                // Шапка «Чаты» + истории: фиксированная геометрия, схлопывание
+                // историй привязано к shrinkOffset и не мешает долистывать список.
+                SliverPersistentHeader(
+                  pinned: true,
+                  delegate: _ChatsStoriesHeaderDelegate(
+                    selectMode: selectMode,
+                    selectedCount: selectedKeys.length,
+                    itemsCount: items.length,
+                    onExitSelect: _exitSelect,
+                    onSearch: _openSearch,
+                    onShowCreate: _showCreateMenu,
+                    stories: _buildStoriesBar(items),
                   ),
-                    ),
-                    ),
-                  ),
-                  ], // end collapse header
+                ),
                 if (!selectMode) ...[
-                  // Истории: схлопываются при скролле (как в TG видео 1)
-                  SliverToBoxAdapter(
-                    child: ClipRect(
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        heightFactor: (1.0 - _storiesCollapse * 0.92)
-                            .clamp(0.0, 1.0),
-                        child: Opacity(
-                          opacity: (1.0 - _storiesCollapse).clamp(0.0, 1.0),
-                          child: Transform.scale(
-                            scale: 1.0 - _storiesCollapse * 0.15,
-                            alignment: Alignment.topCenter,
-                            child: SizedBox(
-                              height: 96,
-                              child: _buildStoriesBar(items),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
                   SliverToBoxAdapter(
                     child: SizedBox(
-                      height: (38 * (1.0 - _storiesCollapse * 0.45))
-                          .clamp(32.0, 38.0),
-                      child: Opacity(
-                        opacity: (1.0 - _storiesCollapse * 0.5).clamp(0.4, 1.0),
-                        child: ListView(
+                      height: 38,
+                      child: ListView(
                           scrollDirection: Axis.horizontal,
                           padding:
                               const EdgeInsets.symmetric(horizontal: 12),
@@ -9515,7 +9716,6 @@ class _ChatsPageState extends State<ChatsPage> {
                         ),
                       ),
                     ),
-                  ),
                 ],
                 if (listError != null && listError!.isNotEmpty)
                   SliverToBoxAdapter(
@@ -9707,7 +9907,6 @@ class _ChatsPageState extends State<ChatsPage> {
                     child: SizedBox(height: selectMode ? 80 : 88)),
               ],
             ), // CustomScrollView
-            ), // NotificationListener
           ), // Expanded
           if (selectMode)
             Material(
@@ -10044,35 +10243,103 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
 
+  String _storyPublishError(Object e) {
+    final raw = e.toString();
+    if (raw.contains('permission-denied') ||
+        raw.contains('Permission denied') ||
+        raw.contains('PERMISSION_DENIED')) {
+      return 'Нет прав на публикацию истории. Истории доступны только подтверждённым аккаунтам.';
+    }
+    return 'Не удалось опубликовать: ${slErrorText(e)}';
+  }
+
   Future<void> _publishStory() async {
+    // Правила RTDB разрешают публикацию историй только подтверждённым аккаунтам.
+    var canPublish = true;
+    try {
+      canPublish = await ensureAccountActivated(widget.user.uid);
+    } catch (_) {}
+    if (!mounted) return;
+    if (!canPublish) {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Публикация историй недоступна'),
+          content: const Text(
+              'Истории могут публиковать только подтверждённые аккаунты. Подтвердите почту или привяжите Telegram, затем попробуйте снова.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Понятно'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    if (!mounted) return;
     // как на вебе: выбор источника → галерея / камера / видео
     final src = await showModalBottomSheet<String>(
       context: context,
-      backgroundColor: themeCtrl.hover,
-      builder: (ctx) => SafeArea(
-        child: Wrap(children: [
-          ListTile(
-            leading: const Icon(Icons.photo_library_outlined),
-            title: const Text('Из галереи'),
-            onTap: () => Navigator.pop(ctx, 'gallery'),
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final sheet = Container(
+          padding: const EdgeInsets.only(top: 10, bottom: 6),
+          decoration: slineUseLiquidGlass
+              ? null
+              : BoxDecoration(
+                  color: themeCtrl.hover,
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(20)),
+                ),
+          child: SafeArea(
+            top: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 40,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  decoration: BoxDecoration(
+                    color: themeCtrl.muted.withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.photo_library_outlined),
+                  title: const Text('Из галереи'),
+                  onTap: () => Navigator.pop(ctx, 'gallery'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.photo_camera_outlined),
+                  title: const Text('Камера'),
+                  onTap: () => Navigator.pop(ctx, 'camera'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.videocam_outlined),
+                  title: const Text('Видео из галереи'),
+                  onTap: () => Navigator.pop(ctx, 'video'),
+                ),
+              ],
+            ),
           ),
-          ListTile(
-            leading: const Icon(Icons.photo_camera_outlined),
-            title: const Text('Камера'),
-            onTap: () => Navigator.pop(ctx, 'camera'),
-          ),
-          ListTile(
-            leading: const Icon(Icons.videocam_outlined),
-            title: const Text('Видео из галереи'),
-            onTap: () => Navigator.pop(ctx, 'video'),
-          ),
-        ]),
-      ),
+        );
+        if (slineUseLiquidGlass) {
+          return SLineGlass(
+            radius: const BorderRadius.vertical(top: Radius.circular(22)),
+            tint: slineGlassBarTint(),
+            child: sheet,
+          );
+        }
+        return sheet;
+      },
     );
-    if (src == null) return;
+    if (src == null || !mounted) return;
+
+    String? path;
+    var type = 'image';
     try {
-      String? path;
-      var type = 'image';
       if (src == 'camera') {
         try {
           final x = await ImagePicker()
@@ -10082,13 +10349,11 @@ class _ChatsPageState extends State<ChatsPage> {
           path = null;
         }
         // Если камеры нет — галерея
-        if (path == null || path.isEmpty) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                  content: Text('Камера недоступна, откройте галерею')),
-            );
-          }
+        if ((path == null || path.isEmpty) && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+                content: Text('Камера недоступна, откройте галерею')),
+          );
           path = await showModalBottomSheet<String>(
             context: context,
             isScrollControlled: true,
@@ -10097,63 +10362,258 @@ class _ChatsPageState extends State<ChatsPage> {
                 const InAppGalleryPicker(requestType: RequestType.image),
           );
         }
-      } else if (src == 'video') {
-        type = 'video';
-        path = await showModalBottomSheet<String>(
-          context: context,
-          isScrollControlled: true,
-          backgroundColor: Colors.transparent,
-          builder: (_) =>
-              const InAppGalleryPicker(requestType: RequestType.video),
-        );
       } else {
+        type = src == 'video' ? 'video' : 'image';
         path = await showModalBottomSheet<String>(
           context: context,
           isScrollControlled: true,
           backgroundColor: Colors.transparent,
-          builder: (_) =>
-              const InAppGalleryPicker(requestType: RequestType.image),
+          builder: (_) => InAppGalleryPicker(
+            requestType:
+                type == 'video' ? RequestType.video : RequestType.image,
+          ),
         );
-      }
-      if (path == null || path.isEmpty) return;
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Публикация…')));
-      }
-      final url = await B2Storage.uploadFile(
-          File(path), 'stories', widget.user.uid);
-      final now = DateTime.now();
-      final payload = {
-        'user_id': widget.user.uid,
-        'media_url': url,
-        'type': type,
-        'created_at': now.toIso8601String(),
-        'expires_at': now.add(const Duration(hours: 24)).toIso8601String(),
-      };
-      // Пишем и в tables/stories, и в stories (как на вебе / разные rules)
-      Object? lastStoryErr;
-      for (final path in ['tables/stories', 'stories']) {
-        try {
-          final ref = FirebaseDatabase.instance.ref(path).push();
-          await ref.set({...payload, 'id': ref.key});
-          lastStoryErr = null;
-          break;
-        } catch (e) {
-          lastStoryErr = e;
-        }
-      }
-      if (lastStoryErr != null) throw lastStoryErr;
-      await _loadStories();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('История опубликована')));
       }
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text('Не удалось открыть галерею: ${slErrorText(e)}')),
+        );
+      }
+      return;
+    }
+    if (path == null || path.isEmpty || !mounted) return;
+    final file = File(path);
+    var exists = false;
+    try {
+      exists = await file.exists();
+    } catch (_) {}
+    if (!exists) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Файл не найден, выберите другой')),
+        );
+      }
+      return;
+    }
+    final published = await _showStoryPublishSheet(file, type);
+    if (published == true && mounted) {
+      await _loadStories();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('История опубликована')),
+        );
       }
     }
+  }
+
+  Future<bool?> _showStoryPublishSheet(File file, String type) {
+    var publishing = false;
+    String? error;
+    return showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        return StatefulBuilder(builder: (ctx, setSheetState) {
+          final media = ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: SizedBox(
+              height: 220,
+              width: double.infinity,
+              child: type == 'video'
+                  ? Container(
+                      color: Colors.black,
+                      alignment: Alignment.center,
+                      child: const Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.play_circle_fill,
+                              color: Colors.white70, size: 56),
+                          SizedBox(height: 8),
+                          Text('Видео для истории',
+                              style: TextStyle(color: Colors.white70)),
+                        ],
+                      ),
+                    )
+                  : Image.file(
+                      file,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(
+                        color: themeCtrl.input,
+                        alignment: Alignment.center,
+                        child: Icon(Icons.broken_image_outlined,
+                            size: 48, color: themeCtrl.muted),
+                      ),
+                    ),
+            ),
+          );
+          final panel = Container(
+            decoration: slineUseLiquidGlass
+                ? null
+                : BoxDecoration(
+                    color: themeCtrl.light
+                        ? Colors.white
+                        : const Color(0xFF17212B),
+                    borderRadius:
+                        const BorderRadius.vertical(top: Radius.circular(22)),
+                  ),
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 40,
+                        height: 4,
+                        margin: const EdgeInsets.only(bottom: 12),
+                        decoration: BoxDecoration(
+                          color: themeCtrl.muted.withValues(alpha: 0.4),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    Row(children: [
+                      Expanded(
+                        child: Text('Новая история',
+                            style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                                color: themeCtrl.text)),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.close_rounded,
+                            color: themeCtrl.muted),
+                        onPressed: publishing
+                            ? null
+                            : () => Navigator.pop(ctx, false),
+                      ),
+                    ]),
+                    const SizedBox(height: 6),
+                    media,
+                    const SizedBox(height: 10),
+                    Text('История будет доступна 24 часа.',
+                        style: TextStyle(
+                            fontSize: 13, color: themeCtrl.muted)),
+                    if (error != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: SLineColors.danger.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(error!,
+                            style: const TextStyle(
+                                color: SLineColors.danger, fontSize: 13)),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      height: 50,
+                      child: FilledButton.icon(
+                        onPressed: publishing
+                            ? null
+                            : () async {
+                                setSheetState(() {
+                                  publishing = true;
+                                  error = null;
+                                });
+                                try {
+                                  final url = await B2Storage.uploadFile(
+                                      file, 'stories', widget.user.uid);
+                                  if (url.trim().isEmpty) {
+                                    throw Exception(
+                                        'Сервер не вернул ссылку на файл');
+                                  }
+                                  final now = DateTime.now().toUtc();
+                                  final expires =
+                                      now.add(const Duration(hours: 24));
+                                  final payload = {
+                                    'user_id': widget.user.uid,
+                                    'media_url': url,
+                                    'type': type,
+                                    'created_at': now.toIso8601String(),
+                                    'created_at_ms':
+                                        now.millisecondsSinceEpoch,
+                                    'expires_at': expires.toIso8601String(),
+                                    'expires_at_ms':
+                                        expires.millisecondsSinceEpoch,
+                                  };
+                                  Object? lastStoryErr;
+                                  for (final path in [
+                                    'tables/stories',
+                                    'stories'
+                                  ]) {
+                                    try {
+                                      final ref =
+                                          FirebaseDatabase.instance.ref(path).push();
+                                      await ref.set({...payload, 'id': ref.key});
+                                      lastStoryErr = null;
+                                      break;
+                                    } catch (e) {
+                                      lastStoryErr = e;
+                                    }
+                                  }
+                                  if (lastStoryErr != null) {
+                                    throw lastStoryErr;
+                                  }
+                                  if (ctx.mounted) {
+                                    Navigator.pop(ctx, true);
+                                  }
+                                } catch (e) {
+                                  if (ctx.mounted) {
+                                    setSheetState(() {
+                                      publishing = false;
+                                      error = _storyPublishError(e);
+                                    });
+                                  }
+                                }
+                              },
+                        icon: publishing
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                    strokeWidth: 2, color: Colors.white),
+                              )
+                            : const Icon(Icons.send_rounded, size: 20),
+                        label: Text(
+                            publishing
+                                ? 'Публикация…'
+                                : 'Опубликовать историю',
+                            style: const TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700)),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: SLineColors.accentA,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+          if (slineUseLiquidGlass) {
+            return SLineGlass(
+              radius: const BorderRadius.vertical(top: Radius.circular(22)),
+              tint: slineGlassBarTint(),
+              child: panel,
+            );
+          }
+          return panel;
+        });
+      },
+    );
   }
 
   Widget _storyAdd() {
@@ -10206,6 +10666,157 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 }
 
+
+class _ChatsStoriesHeaderDelegate extends SliverPersistentHeaderDelegate {
+  final bool selectMode;
+  final int selectedCount;
+  final int itemsCount;
+  final VoidCallback onExitSelect;
+  final VoidCallback onSearch;
+  final VoidCallback onShowCreate;
+  final Widget stories;
+  const _ChatsStoriesHeaderDelegate({
+    required this.selectMode,
+    required this.selectedCount,
+    required this.itemsCount,
+    required this.onExitSelect,
+    required this.onSearch,
+    required this.onShowCreate,
+    required this.stories,
+  });
+
+  static const double _barHeight = 72;
+  static const double _storiesHeight = 96;
+
+  @override
+  double get minExtent => _barHeight;
+
+  @override
+  double get maxExtent => _barHeight + (selectMode ? 0 : _storiesHeight);
+
+  @override
+  Widget build(
+      BuildContext context, double shrinkOffset, bool overlapsContent) {
+    final range = maxExtent - minExtent;
+    final t = range <= 0 ? 0.0 : (shrinkOffset / range).clamp(0.0, 1.0);
+    final titleRow = SizedBox(
+      height: _barHeight,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
+        child: Row(children: [
+          if (selectMode) ...[
+            TextButton(
+              onPressed: onExitSelect,
+              child: const Text('Готово'),
+            ),
+            Expanded(
+              child: Text(
+                selectedCount == 0
+                    ? 'Выберите чаты'
+                    : 'Выбрано: $selectedCount',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w700,
+                    color: themeCtrl.text),
+              ),
+            ),
+            const SizedBox(width: 56),
+          ] else ...[
+            Expanded(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Чаты',
+                      style: TextStyle(
+                          fontSize: 30,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.6,
+                          color: themeCtrl.text)),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Text(
+                      '$itemsCount ${_tgChatsWord(itemsCount)}',
+                      style: TextStyle(fontSize: 12.5, color: themeCtrl.muted),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            _TgHeaderAction(
+                icon: Icons.search_rounded, onTap: onSearch),
+            const SizedBox(width: 8),
+            _TgHeaderAction(
+                icon: Icons.edit_square, onTap: onShowCreate, filled: true),
+          ],
+        ]),
+      ),
+    );
+    final full = SizedBox(
+      height: maxExtent,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          titleRow,
+          if (!selectMode)
+            SizedBox(
+              height: _storiesHeight,
+              child: ClipRect(
+                child: Opacity(
+                  opacity: (1 - t).clamp(0.0, 1.0),
+                  child: Transform.translate(
+                    offset: Offset(0, -14 * t),
+                    child: Transform.scale(
+                      scale: 1 - 0.14 * t,
+                      alignment: Alignment.topCenter,
+                      child: stories,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+    final clipped = ClipRect(
+      child: OverflowBox(
+        alignment: Alignment.topCenter,
+        minHeight: maxExtent,
+        maxHeight: maxExtent,
+        child: full,
+      ),
+    );
+    if (slineUseLiquidGlass) {
+      return SLineGlass(
+        radius: const BorderRadius.vertical(bottom: Radius.circular(20)),
+        tint: slineGlassBarTint(),
+        border: Border(
+          bottom: BorderSide(color: themeCtrl.line, width: 0.6),
+        ),
+        child: clipped,
+      );
+    }
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: themeCtrl.bg,
+        border: Border(
+          bottom: BorderSide(
+              color: themeCtrl.line.withValues(alpha: 0.5), width: 0.5),
+        ),
+      ),
+      child: clipped,
+    );
+  }
+
+  @override
+  bool shouldRebuild(covariant _ChatsStoriesHeaderDelegate oldDelegate) {
+    return oldDelegate.selectMode != selectMode ||
+        oldDelegate.selectedCount != selectedCount ||
+        oldDelegate.itemsCount != itemsCount ||
+        oldDelegate.stories != stories;
+  }
+}
 
 class _StoryRingLoader extends StatelessWidget {
   final String uid;
@@ -11123,7 +11734,7 @@ class _SearchPageState extends State<SearchPage> {
     }
     final uid = widget.user.uid;
     if (info.isChannel) {
-      Navigator.of(context).push(MaterialPageRoute(
+      Navigator.of(context).push(SLineChatRoute(
         builder: (_) => ChannelScreen(
           user: widget.user,
           channelId: info.id,
@@ -11137,7 +11748,7 @@ class _SearchPageState extends State<SearchPage> {
         ),
       ));
     } else {
-      Navigator.of(context).push(MaterialPageRoute(
+      Navigator.of(context).push(SLineChatRoute(
         builder: (_) => ChatScreen(
           user: widget.user,
           peer: info.toProfile(),
@@ -11685,8 +12296,10 @@ class _ProfilePageState extends State<ProfilePage> {
             pinned: true,
             stretch: true,
             elevation: 0,
-            backgroundColor: themeCtrl.panel,
-            flexibleSpace: FlexibleSpaceBar(
+            backgroundColor:
+                slineUseLiquidGlass ? Colors.transparent : themeCtrl.panel,
+            flexibleSpace: slineGlassSliverFlexible(
+                child: FlexibleSpaceBar(
               stretchModes: const [
                 StretchMode.zoomBackground,
                 StretchMode.blurBackground,
@@ -11760,7 +12373,7 @@ class _ProfilePageState extends State<ProfilePage> {
                   ),
                 ],
               ),
-            ),
+            )),
             actions: [
               if (widget.isMe)
                 IconButton(
@@ -11826,12 +12439,15 @@ class _ProfilePageState extends State<ProfilePage> {
                           onTap: () {
                             showModalBottomSheet(
                               context: context,
-                              backgroundColor: themeCtrl.panel,
+                              backgroundColor: slineUseLiquidGlass
+                                  ? Colors.transparent
+                                  : themeCtrl.panel,
                               shape: const RoundedRectangleBorder(
                                 borderRadius: BorderRadius.vertical(
                                     top: Radius.circular(18)),
                               ),
-                              builder: (ctx) => SafeArea(
+                              builder: (ctx) {
+                                final sheet = SafeArea(
                                   child: Wrap(children: [
                                     ListTile(
                                       leading: const Icon(Icons.chat),
@@ -11842,7 +12458,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                             widget.user.uid, p.id);
                                         Navigator.of(context)
                                             .pushReplacement(
-                                                MaterialPageRoute(
+                                                SLineChatRoute(
                                                     builder: (_) =>
                                                         ChatScreen(
                                                           user: widget.user,
@@ -11878,10 +12494,14 @@ class _ProfilePageState extends State<ProfilePage> {
                                       onTap: () => Navigator.pop(ctx),
                                     ),
                                   ]),
-                                ),
-                              );
-                            },
-                          ),
+                                );
+                                return slineUseLiquidGlass
+                                    ? slineGlassSheet(child: sheet)
+                                    : sheet;
+                              },
+                            );
+                          },
+                        ),
                       ],
                     ),
                   ),
@@ -11895,7 +12515,7 @@ class _ProfilePageState extends State<ProfilePage> {
                         onPressed: () {
                           final key = dmPairKey(widget.user.uid, p.id);
                           Navigator.of(context).pushReplacement(
-                              MaterialPageRoute(
+                              SLineChatRoute(
                                   builder: (_) => ChatScreen(
                                         user: widget.user,
                                         peer: p,
@@ -14413,16 +15033,16 @@ class _ChatScreenState extends State<ChatScreen> {
       extendBodyBehindAppBar: true,
       appBar: PreferredSize(
         preferredSize: const Size.fromHeight(kToolbarHeight + 0.7),
-        child: ClipRect(
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-            child: AppBar(
+        child: slineGlassTopBar(
+          child: AppBar(
               elevation: 0,
               scrolledUnderElevation: 0,
-              backgroundColor: (themeCtrl.light
-                      ? Colors.white
-                      : const Color(0xFF17212B))
-                  .withValues(alpha: themeCtrl.light ? 0.88 : 0.92),
+              backgroundColor: slineUseLiquidGlass
+                  ? Colors.transparent
+                  : (themeCtrl.light
+                          ? Colors.white
+                          : const Color(0xFF17212B))
+                      .withValues(alpha: themeCtrl.light ? 0.88 : 0.92),
               surfaceTintColor: Colors.transparent,
               shadowColor: Colors.transparent,
               automaticallyImplyLeading: false,
@@ -14556,7 +15176,6 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
         ),
-      ),
       // Обои на весь экран (в т.ч. под полем ввода) — как в Telegram
       body: Stack(children: [
         Positioned.fill(
@@ -14757,6 +15376,11 @@ class _ChatScreenState extends State<ChatScreen> {
                       if (recording) return;
                       HapticFeedback.mediumImpact();
                       FocusManager.instance.primaryFocus?.unfocus();
+                      if (slineUseLiquidGlass) {
+                        // iPhone: долгое нажатие открывает меню, «Выбрать» — в нём.
+                        _msgMenu(m, me);
+                        return;
+                      }
                       setState(() {
                         _selecting = true;
                         _selectedMsgIds.add(m.id);
@@ -14977,30 +15601,57 @@ class _ChatScreenState extends State<ChatScreen> {
               Positioned(
                 right: 14,
                 bottom: 90 + MediaQuery.of(context).padding.bottom,
-                child: Material(
-                  color: themeCtrl.light
-                      ? Colors.white.withValues(alpha: 0.72)
-                      : const Color(0xFF2A2F38).withValues(alpha: 0.85),
-                  shape: const CircleBorder(),
-                  elevation: 2,
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    onTap: () {
-                      if (scrollCtrl.hasClients) {
-                        scrollCtrl.animateTo(
-                          scrollCtrl.position.maxScrollExtent,
-                          duration: const Duration(milliseconds: 280),
-                          curve: Curves.easeOutCubic,
-                        );
-                      }
-                    },
-                    child: const SizedBox(
-                      width: 44,
-                      height: 44,
-                      child: Icon(Icons.arrow_downward_rounded, size: 22),
-                    ),
-                  ),
-                ),
+                child: slineUseLiquidGlass
+                    ? SLineGlass(
+                        radius: BorderRadius.circular(22),
+                        child: Material(
+                          color: Colors.transparent,
+                          shape: const CircleBorder(),
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: () {
+                              if (scrollCtrl.hasClients) {
+                                scrollCtrl.animateTo(
+                                  scrollCtrl.position.maxScrollExtent,
+                                  duration: const Duration(milliseconds: 280),
+                                  curve: Curves.easeOutCubic,
+                                );
+                              }
+                            },
+                            child: const SizedBox(
+                              width: 44,
+                              height: 44,
+                              child: Icon(Icons.arrow_downward_rounded,
+                                  size: 22),
+                            ),
+                          ),
+                        ),
+                      )
+                    : Material(
+                        color: themeCtrl.light
+                            ? Colors.white.withValues(alpha: 0.72)
+                            : const Color(0xFF2A2F38).withValues(alpha: 0.85),
+                        shape: const CircleBorder(),
+                        elevation: 2,
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () {
+                            if (scrollCtrl.hasClients) {
+                              scrollCtrl.animateTo(
+                                scrollCtrl.position.maxScrollExtent,
+                                duration: const Duration(milliseconds: 280),
+                                curve: Curves.easeOutCubic,
+                              );
+                            }
+                          },
+                          child: const SizedBox(
+                            width: 44,
+                            height: 44,
+                            child: Icon(Icons.arrow_downward_rounded,
+                                size: 22),
+                          ),
+                        ),
+                      ),
               ),
             // Оверлей кружка прямо в чате (как в TG)
             if (recording && circleMode && _circleCam != null && _circleCamReady)
@@ -15225,13 +15876,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _buildComposerBar() {
     final bottom = MediaQuery.of(context).padding.bottom;
-    return Container(
-      decoration: BoxDecoration(
-        color: (themeCtrl.light ? Colors.white : const Color(0xFF17212B))
-            .withValues(alpha: themeCtrl.light ? 0.94 : 0.96),
-        border: Border(top: BorderSide(color: themeCtrl.line, width: 0.7)),
-      ),
-      child: Column(
+    final content = Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (replyTo != null)
@@ -15283,25 +15928,33 @@ class _ChatScreenState extends State<ChatScreen> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 if (!recording) ...[
-                  SizedBox(
-                    width: 42,
-                    height: 42,
-                    child: IconButton(
-                      padding: EdgeInsets.zero,
-                      icon: Icon(Icons.attach_file_rounded,
-                          size: 24, color: themeCtrl.muted),
-                      onPressed: _showAttachSheet,
-                    ),
-                  ),
+                  slineUseLiquidGlass
+                      ? SLineGlass(
+                          radius: BorderRadius.circular(21),
+                          child: SizedBox(
+                            width: 42,
+                            height: 42,
+                            child: IconButton(
+                              padding: EdgeInsets.zero,
+                              icon: Icon(Icons.attach_file_rounded,
+                                  size: 24, color: themeCtrl.muted),
+                              onPressed: _showAttachSheet,
+                            ),
+                          ),
+                        )
+                      : SizedBox(
+                          width: 42,
+                          height: 42,
+                          child: IconButton(
+                            padding: EdgeInsets.zero,
+                            icon: Icon(Icons.attach_file_rounded,
+                                size: 24, color: themeCtrl.muted),
+                            onPressed: _showAttachSheet,
+                          ),
+                        ),
                   const SizedBox(width: 2),
                   Expanded(
-                    child: Container(
-                      constraints: const BoxConstraints(minHeight: 42),
-                      decoration: BoxDecoration(
-                        color: themeCtrl.input,
-                        borderRadius: BorderRadius.circular(21),
-                        border: Border.all(color: themeCtrl.line, width: 0.7),
-                      ),
+                    child: slineComposerInput(
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
@@ -15360,26 +16013,51 @@ class _ChatScreenState extends State<ChatScreen> {
                   ),
                   const SizedBox(width: 6),
                   if (hasText)
-                    Material(
-                      color: SLineColors.accentA,
-                      shape: const CircleBorder(),
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: () async {
-                          final t = msgCtrl.text.trim();
-                          if (t.isEmpty) return;
-                          msgCtrl.clear();
-                          setState(() => hasText = false);
-                          await _send(type: 'text', content: t);
-                        },
-                        child: const SizedBox(
-                          width: 42,
-                          height: 42,
-                          child: Icon(Icons.send_rounded,
-                              color: Colors.white, size: 20),
-                        ),
-                      ),
-                    ),
+                    slineUseLiquidGlass
+                        ? SLineGlass(
+                            radius: BorderRadius.circular(21),
+                            tint: SLineColors.accentA.withValues(alpha: 0.88),
+                            child: Material(
+                              color: Colors.transparent,
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: () async {
+                                  final t = msgCtrl.text.trim();
+                                  if (t.isEmpty) return;
+                                  msgCtrl.clear();
+                                  setState(() => hasText = false);
+                                  await _send(type: 'text', content: t);
+                                },
+                                child: const SizedBox(
+                                  width: 42,
+                                  height: 42,
+                                  child: Icon(Icons.send_rounded,
+                                      color: Colors.white, size: 20),
+                                ),
+                              ),
+                            ),
+                          )
+                        : Material(
+                            color: SLineColors.accentA,
+                            shape: const CircleBorder(),
+                            child: InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: () async {
+                                final t = msgCtrl.text.trim();
+                                if (t.isEmpty) return;
+                                msgCtrl.clear();
+                                setState(() => hasText = false);
+                                await _send(type: 'text', content: t);
+                              },
+                              child: const SizedBox(
+                                width: 42,
+                                height: 42,
+                                child: Icon(Icons.send_rounded,
+                                    color: Colors.white, size: 20),
+                              ),
+                            ),
+                          ),
                 ] else ...[
                   // Запись: таймер + подсказки
                   Expanded(child: _buildTgRecordingInfo()),
@@ -15396,7 +16074,24 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
         ],
+    );
+    if (slineUseLiquidGlass) {
+      return SLineGlass(
+        radius: BorderRadius.zero,
+        tint: slineGlassBarTint(),
+        border: Border(
+          top: BorderSide(color: themeCtrl.line, width: 0.7),
+        ),
+        child: content,
+      );
+    }
+    return Container(
+      decoration: BoxDecoration(
+        color: (themeCtrl.light ? Colors.white : const Color(0xFF17212B))
+            .withValues(alpha: themeCtrl.light ? 0.94 : 0.96),
+        border: Border(top: BorderSide(color: themeCtrl.line, width: 0.7)),
       ),
+      child: content,
     );
   }
 
@@ -15645,6 +16340,65 @@ class _ChatScreenState extends State<ChatScreen> {
           )
         : Offset.zero;
 
+    final visual = AnimatedContainer(
+      duration: const Duration(milliseconds: 120),
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: recording
+            ? (recordingCancelZone ? SLineColors.danger : SLineColors.accentA)
+            : Colors.transparent,
+        boxShadow: recording
+            ? [
+                BoxShadow(
+                  color: (recordingCancelZone
+                          ? SLineColors.danger
+                          : SLineColors.accentA)
+                      .withValues(alpha: 0.35),
+                  blurRadius: 14,
+                  spreadRadius: 1,
+                ),
+              ]
+            : null,
+      ),
+      child: recording
+          ? Icon(
+              recordingLocked
+                  ? Icons.send_rounded
+                  : (recordingCancelZone
+                      ? Icons.delete_outline_rounded
+                      : (circleMode
+                          ? Icons.radio_button_checked
+                          : Icons.mic_rounded)),
+              color: Colors.white,
+              size: recordingLocked ? 24 : 28,
+            )
+          : AnimatedSwitcher(
+              duration: const Duration(milliseconds: 280),
+              switchInCurve: Curves.easeOutBack,
+              switchOutCurve: Curves.easeIn,
+              transitionBuilder: (child, anim) {
+                return RotationTransition(
+                  turns: Tween<double>(begin: 0.75, end: 1.0).animate(anim),
+                  child: ScaleTransition(
+                    scale: anim,
+                    child: FadeTransition(opacity: anim, child: child),
+                  ),
+                );
+              },
+              child: Icon(
+                circleMode
+                    ? Icons.radio_button_checked
+                    : Icons.mic_none_rounded,
+                key: ValueKey(circleMode ? 'circle' : 'mic'),
+                color: activeColor,
+                size: 26,
+              ),
+            ),
+    );
+
     return Transform.translate(
       offset: dragOffset,
       child: Listener(
@@ -15660,67 +16414,15 @@ class _ChatScreenState extends State<ChatScreen> {
               _finishAnyRecord(send: true);
             }
           },
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            width: size,
-            height: size,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: recording
-                  ? (recordingCancelZone
-                      ? SLineColors.danger
-                      : SLineColors.accentA)
-                  : Colors.transparent,
-              boxShadow: recording
-                  ? [
-                      BoxShadow(
-                        color: (recordingCancelZone
-                                ? SLineColors.danger
-                                : SLineColors.accentA)
-                            .withValues(alpha: 0.35),
-                        blurRadius: 14,
-                        spreadRadius: 1,
-                      ),
-                    ]
-                  : null,
-            ),
-            child: recording
-                ? Icon(
-                    recordingLocked
-                        ? Icons.send_rounded
-                        : (recordingCancelZone
-                            ? Icons.delete_outline_rounded
-                            : (circleMode
-                                ? Icons.radio_button_checked
-                                : Icons.mic_rounded)),
-                    color: Colors.white,
-                    size: recordingLocked ? 24 : 28,
-                  )
-                : AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 280),
-                    switchInCurve: Curves.easeOutBack,
-                    switchOutCurve: Curves.easeIn,
-                    transitionBuilder: (child, anim) {
-                      return RotationTransition(
-                        turns: Tween<double>(begin: 0.75, end: 1.0)
-                            .animate(anim),
-                        child: ScaleTransition(
-                          scale: anim,
-                          child: FadeTransition(opacity: anim, child: child),
-                        ),
-                      );
-                    },
-                    child: Icon(
-                      circleMode
-                          ? Icons.radio_button_checked
-                          : Icons.mic_none_rounded,
-                      key: ValueKey(circleMode ? 'circle' : 'mic'),
-                      color: activeColor,
-                      size: 26,
-                    ),
-                  ),
-          ),
+          child: slineUseLiquidGlass && !recording
+              ? SLineGlass(
+                  radius: BorderRadius.circular(size / 2),
+                  tint: themeCtrl.light
+                      ? Colors.white.withValues(alpha: 0.30)
+                      : Colors.white.withValues(alpha: 0.08),
+                  child: visual,
+                )
+              : visual,
         ),
       ),
     );
@@ -15762,31 +16464,35 @@ class _ChatScreenState extends State<ChatScreen> {
       }
       showModalBottomSheet(
         context: context,
-        backgroundColor: themeCtrl.panel,
-        builder: (c) => ListView.builder(
-          shrinkWrap: true,
-          itemCount: hits.length.clamp(0, 30),
-          itemBuilder: (_, i) {
-            final m = hits[i];
-            return ListTile(
-              title: Text(m.content,
-                  maxLines: 2, overflow: TextOverflow.ellipsis),
-              subtitle: Text(m.timeLabel),
-              onTap: () {
-                Navigator.pop(c);
-                final idx = messages.indexWhere((x) => x.id == m.id);
-                if (idx >= 0 && scrollCtrl.hasClients) {
-                  // приблизительно к концу списка
-                  final ratio = messages.isEmpty
-                      ? 0.0
-                      : idx / messages.length;
-                  scrollCtrl.jumpTo(
-                      scrollCtrl.position.maxScrollExtent * ratio);
-                }
-              },
-            );
-          },
-        ),
+        backgroundColor:
+            slineUseLiquidGlass ? Colors.transparent : themeCtrl.panel,
+        builder: (c) {
+          final sheet = ListView.builder(
+            shrinkWrap: true,
+            itemCount: hits.length.clamp(0, 30),
+            itemBuilder: (_, i) {
+              final m = hits[i];
+              return ListTile(
+                title: Text(m.content,
+                    maxLines: 2, overflow: TextOverflow.ellipsis),
+                subtitle: Text(m.timeLabel),
+                onTap: () {
+                  Navigator.pop(c);
+                  final idx = messages.indexWhere((x) => x.id == m.id);
+                  if (idx >= 0 && scrollCtrl.hasClients) {
+                    // приблизительно к концу списка
+                    final ratio = messages.isEmpty
+                        ? 0.0
+                        : idx / messages.length;
+                    scrollCtrl.jumpTo(
+                        scrollCtrl.position.maxScrollExtent * ratio);
+                  }
+                },
+              );
+            },
+          );
+          return slineUseLiquidGlass ? slineGlassSheet(child: sheet) : sheet;
+        },
       );
     });
   }
@@ -15991,12 +16697,14 @@ class _ChatScreenState extends State<ChatScreen> {
   void _showStickers() {
     showModalBottomSheet(
       context: context,
-      backgroundColor: themeCtrl.hover,
+      backgroundColor: slineUseLiquidGlass
+          ? Colors.transparent
+          : themeCtrl.hover,
       isScrollControlled: true,
       builder: (ctx) {
         var tab = 0; // 0 mine 1 store 2 create
         return StatefulBuilder(builder: (ctx, setSt) {
-          return SizedBox(
+          final sheet = SizedBox(
             height: MediaQuery.of(context).size.height * 0.62,
             child: Column(children: [
               Padding(
@@ -16160,8 +16868,11 @@ class _ChatScreenState extends State<ChatScreen> {
                                   if (!ctx.mounted) return;
                                   await showModalBottomSheet(
                                     context: ctx,
-                                    backgroundColor: themeCtrl.hover,
-                                    builder: (c2) => Column(
+                                    backgroundColor: slineUseLiquidGlass
+                                        ? Colors.transparent
+                                        : themeCtrl.hover,
+                                    builder: (c2) {
+                                      final sheet = Column(
                                       children: [
                                         ListTile(
                                           title: Text(p['title']?.toString() ?? 'Pack'),
@@ -16229,7 +16940,11 @@ class _ChatScreenState extends State<ChatScreen> {
                                           ),
                                         ),
                                       ],
-                                    ),
+                                    );
+                                      return slineUseLiquidGlass
+                                          ? slineGlassSheet(child: sheet)
+                                          : sheet;
+                                    },
                                   );
                                 },
                               );
@@ -16240,6 +16955,9 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ]),
           );
+          return slineUseLiquidGlass
+              ? slineGlassSheet(child: sheet)
+              : sheet;
         });
       },
     );
@@ -16249,7 +16967,8 @@ class _ChatScreenState extends State<ChatScreen> {
   void _showGifPanel() {
     showModalBottomSheet(
       context: context,
-      backgroundColor: themeCtrl.panel,
+      backgroundColor:
+          slineUseLiquidGlass ? Colors.transparent : themeCtrl.panel,
       isScrollControlled: true,
       builder: (ctx) => _GifPickerSheet(
         onPick: (url) {
@@ -16390,11 +17109,12 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!mounted) return;
     await showModalBottomSheet(
       context: context,
-      backgroundColor: themeCtrl.panel,
+      backgroundColor:
+          slineUseLiquidGlass ? Colors.transparent : themeCtrl.panel,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) {
-        return SafeArea(
+        final sheet = SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
             child: Column(
@@ -16480,6 +17200,7 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
         );
+        return slineUseLiquidGlass ? slineGlassSheet(child: sheet) : sheet;
       },
     );
   }
@@ -16496,13 +17217,14 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     await showModalBottomSheet(
       context: context,
-      backgroundColor: themeCtrl.panel,
+      backgroundColor:
+          slineUseLiquidGlass ? Colors.transparent : themeCtrl.panel,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) {
         return StatefulBuilder(builder: (ctx, setS) {
-          return SafeArea(
+          final sheet = SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
               child: Column(
@@ -16687,6 +17409,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
           );
+          return slineUseLiquidGlass ? slineGlassSheet(child: sheet) : sheet;
         });
       },
     );
@@ -16895,36 +17618,45 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _buildSelectionBar() {
     final count = _selectedMessagesInOrder().length;
+    final content = SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+        child: Row(children: [
+          _msgSelAction(
+            Icons.reply_rounded,
+            'Ответить',
+            count == 1 ? _replyToSelectedMessage : null,
+          ),
+          _msgSelAction(
+            Icons.copy_rounded,
+            'Копировать',
+            count > 0 ? _copySelectedMessages : null,
+          ),
+          _msgSelAction(
+            Icons.delete_outline_rounded,
+            'Удалить',
+            count > 0 ? _deleteSelectedMessages : null,
+            danger: true,
+          ),
+        ]),
+      ),
+    );
+    if (slineUseLiquidGlass) {
+      return SLineGlass(
+        radius: BorderRadius.zero,
+        tint: slineGlassBarTint(),
+        border: Border(top: BorderSide(color: themeCtrl.line, width: 0.7)),
+        child: content,
+      );
+    }
     return Container(
       decoration: BoxDecoration(
         color: (themeCtrl.light ? Colors.white : const Color(0xFF17212B))
             .withValues(alpha: 0.97),
         border: Border(top: BorderSide(color: themeCtrl.line, width: 0.7)),
       ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
-          child: Row(children: [
-            _msgSelAction(
-              Icons.reply_rounded,
-              'Ответить',
-              count == 1 ? _replyToSelectedMessage : null,
-            ),
-            _msgSelAction(
-              Icons.copy_rounded,
-              'Копировать',
-              count > 0 ? _copySelectedMessages : null,
-            ),
-            _msgSelAction(
-              Icons.delete_outline_rounded,
-              'Удалить',
-              count > 0 ? _deleteSelectedMessages : null,
-              danger: true,
-            ),
-          ]),
-        ),
-      ),
+      child: content,
     );
   }
 
@@ -16934,6 +17666,94 @@ class _ChatScreenState extends State<ChatScreen> {
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) {
+        final reactionRow = FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              for (final em in ChatMessage.reactionEmojis)
+                InkWell(
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _toggleReaction(m, em);
+                  },
+                  borderRadius: BorderRadius.circular(20),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    child: Text(em, style: const TextStyle(fontSize: 28)),
+                  ),
+                ),
+            ],
+          ),
+        );
+        final actions = Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _menuTile(Icons.reply_rounded, 'Ответить', () {
+              Navigator.pop(ctx);
+              setState(() => replyTo = m);
+              Future.microtask(
+                  () => FocusScope.of(context).requestFocus(_msgFocus));
+            }),
+            _menuTile(Icons.copy_rounded, 'Копировать текст', () {
+              Navigator.pop(ctx);
+              final text = sanitizeChatText(
+                  m.content.isNotEmpty ? m.content : (m.fileUrl ?? m.type));
+              Clipboard.setData(ClipboardData(text: text));
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Скопировано')),
+              );
+            }),
+            _menuTile(Icons.push_pin_outlined, 'Закрепить', () {
+              Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Закреплено (локально)')),
+              );
+            }),
+            _menuTile(Icons.forward_rounded, 'Переслать', () {
+              Navigator.pop(ctx);
+            }),
+            if (slineUseLiquidGlass)
+              _menuTile(Icons.checklist_rounded, 'Выбрать', () {
+                Navigator.pop(ctx);
+                if (!mounted) return;
+                setState(() {
+                  _selecting = true;
+                  _selectedMsgIds.add(m.id);
+                  replyTo = null;
+                });
+                FocusManager.instance.primaryFocus?.unfocus();
+              }),
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.delete_outline,
+                  color: SLineColors.danger),
+              title: Text(
+                me ? 'Удалить' : 'Удалить у себя',
+                style: const TextStyle(color: SLineColors.danger),
+              ),
+              onTap: () async {
+                Navigator.pop(ctx);
+                if (me) {
+                  try {
+                    await chatMsgsRef(widget.chatKey).child(m.id).remove();
+                  } catch (e) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(permissionHelp(e))),
+                      );
+                    }
+                  }
+                } else {
+                  setState(() {
+                    messages = messages.where((x) => x.id != m.id).toList();
+                  });
+                }
+              },
+            ),
+          ],
+        );
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
@@ -16941,117 +17761,56 @@ class _ChatScreenState extends State<ChatScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 // Реакции — влезают в ширину
-                Container(
-                  width: double.infinity,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: themeCtrl.light
-                        ? Colors.white
-                        : const Color(0xFF2A2F38),
-                    borderRadius: BorderRadius.circular(28),
-                    boxShadow: [
-                      BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.15),
-                          blurRadius: 10)
-                    ],
-                  ),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        for (final em in ChatMessage.reactionEmojis)
-                          InkWell(
-                            onTap: () {
-                              Navigator.pop(ctx);
-                              _toggleReaction(m, em);
-                            },
-                            borderRadius: BorderRadius.circular(20),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8, vertical: 4),
-                              child: Text(em,
-                                  style: const TextStyle(fontSize: 28)),
-                            ),
-                          ),
+                if (slineUseLiquidGlass)
+                  SLineGlass(
+                    radius: BorderRadius.circular(28),
+                    tint: slineGlassBarTint(),
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 8),
+                      child: reactionRow,
+                    ),
+                  )
+                else
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 8, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: themeCtrl.light
+                          ? Colors.white
+                          : const Color(0xFF2A2F38),
+                      borderRadius: BorderRadius.circular(28),
+                      boxShadow: [
+                        BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.15),
+                            blurRadius: 10)
                       ],
                     ),
+                    child: reactionRow,
                   ),
-                ),
                 const SizedBox(height: 10),
-                Container(
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                    color: themeCtrl.light
-                        ? Colors.white
-                        : const Color(0xFF2A2F38),
-                    borderRadius: BorderRadius.circular(16),
+                if (slineUseLiquidGlass)
+                  SLineGlass(
+                    radius: BorderRadius.circular(16),
+                    tint: slineGlassBarTint(),
+                    child: Container(
+                      width: double.infinity,
+                      child: actions,
+                    ),
+                  )
+                else
+                  Container(
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      color: themeCtrl.light
+                          ? Colors.white
+                          : const Color(0xFF2A2F38),
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: actions,
                   ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _menuTile(Icons.reply_rounded, 'Ответить', () {
-                        Navigator.pop(ctx);
-                        setState(() => replyTo = m);
-                        Future.microtask(() =>
-                            FocusScope.of(context).requestFocus(_msgFocus));
-                      }),
-                      _menuTile(Icons.copy_rounded, 'Копировать текст', () {
-                        Navigator.pop(ctx);
-                        final text = sanitizeChatText(m.content.isNotEmpty
-                            ? m.content
-                            : (m.fileUrl ?? m.type));
-                        Clipboard.setData(ClipboardData(text: text));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Скопировано')),
-                        );
-                      }),
-                      _menuTile(Icons.push_pin_outlined, 'Закрепить', () {
-                        Navigator.pop(ctx);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                              content: Text('Закреплено (локально)')),
-                        );
-                      }),
-                      _menuTile(Icons.forward_rounded, 'Переслать', () {
-                        Navigator.pop(ctx);
-                      }),
-                      ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.delete_outline,
-                            color: SLineColors.danger),
-                        title: Text(
-                          me ? 'Удалить' : 'Удалить у себя',
-                          style: const TextStyle(color: SLineColors.danger),
-                        ),
-                        onTap: () async {
-                          Navigator.pop(ctx);
-                          if (me) {
-                            try {
-                              await chatMsgsRef(widget.chatKey)
-                                  .child(m.id)
-                                  .remove();
-                            } catch (e) {
-                              if (mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                      content: Text(permissionHelp(e))),
-                                );
-                              }
-                            }
-                          } else {
-                            setState(() {
-                              messages = messages
-                                  .where((x) => x.id != m.id)
-                                  .toList();
-                            });
-                          }
-                        },
-                      ),
-                    ],
-                  ),
-                ),
               ],
             ),
           ),
@@ -17091,11 +17850,12 @@ class _ChatScreenState extends State<ChatScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: themeCtrl.panel,
+      backgroundColor:
+          slineUseLiquidGlass ? Colors.transparent : themeCtrl.panel,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
       builder: (ctx) {
-        return DefaultTabController(
+        final sheet = DefaultTabController(
           length: 5,
           child: SizedBox(
             height: MediaQuery.of(ctx).size.height * 0.72,
@@ -17255,6 +18015,7 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
           ),
         );
+        return slineUseLiquidGlass ? slineGlassSheet(child: sheet) : sheet;
       },
     );
   }
@@ -18201,7 +18962,7 @@ class _GifPickerSheetState extends State<_GifPickerSheet> {
   @override
   Widget build(BuildContext context) {
     final h = MediaQuery.of(context).size.height * 0.55;
-    return SizedBox(
+    final body = SizedBox(
       height: h,
       child: Column(children: [
         const SizedBox(height: 8),
@@ -18306,6 +19067,7 @@ class _GifPickerSheetState extends State<_GifPickerSheet> {
         ),
       ]),
     );
+    return slineUseLiquidGlass ? slineGlassSheet(child: body) : body;
   }
 }
 
@@ -19766,7 +20528,8 @@ class _StoryViewerState extends State<StoryViewer>
   }
 
   Widget _storyImage(String url) {
-    final u = url.trim();
+    final u = normalizeMediaUrl(url);
+    if (u.isEmpty) return _fail(url.trim());
     // Веб часто кладёт data:image/jpeg;base64,...
     if (u.startsWith('data:image')) {
       try {
@@ -19781,6 +20544,7 @@ class _StoryViewerState extends State<StoryViewer>
     }
     return Image.network(
       u,
+      headers: kMediaHeaders,
       fit: BoxFit.contain,
       loadingBuilder: (_, child, p) {
         if (p == null) return child;
@@ -19861,7 +20625,7 @@ class _StoryViewerState extends State<StoryViewer>
                 opacity: _fadeCtrl,
                 child: Center(
                   child: _isVideo(urls[idx])
-                      ? _NetVideo(url: urls[idx])
+                      ? _NetVideo(url: normalizeMediaUrl(urls[idx]))
                       : _storyImage(urls[idx]),
                 ),
               ),
@@ -19899,6 +20663,31 @@ class _TgHeaderAction extends StatelessWidget {
   const _TgHeaderAction({required this.icon, required this.onTap, this.filled = false});
   @override
   Widget build(BuildContext context) {
+    if (slineUseLiquidGlass) {
+      return Semantics(
+        button: true,
+        child: SLineGlass(
+          radius: BorderRadius.circular(20),
+          tint: filled
+              ? SLineColors.accentA.withValues(alpha: 0.85)
+              : null,
+          child: Material(
+            color: Colors.transparent,
+            shape: const CircleBorder(),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: onTap,
+              child: SizedBox(
+                width: 40,
+                height: 40,
+                child: Icon(icon,
+                    size: 20, color: filled ? Colors.white : themeCtrl.text),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     return Semantics(
       button: true,
       child: Material(
@@ -20169,7 +20958,7 @@ class _CallsPageState extends State<CallsPage> {
                 final listPane = Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Padding(
+                    SLineGlassHeader(
                       padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
                       child: Row(children: [
                         Expanded(
@@ -20718,7 +21507,7 @@ class _ContactsPageState extends State<ContactsPage> {
       return;
     }
     final key = dmPairKey(widget.user.uid, p.id);
-    Navigator.of(context).push(MaterialPageRoute(
+    Navigator.of(context).push(SLineChatRoute(
         builder: (_) => ChatScreen(
             user: widget.user,
             peer: p,
@@ -20859,7 +21648,7 @@ class _ContactsPageState extends State<ContactsPage> {
     final listPane = SafeArea(
       bottom: false,
       child: Column(children: [
-        Padding(
+        SLineGlassHeader(
           padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
           child: Row(children: [
             Expanded(
@@ -21417,7 +22206,7 @@ class _SettingsPageState extends State<SettingsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
+          SLineGlassHeader(
             padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
             child: Text('Настройки',
                 style: TextStyle(
@@ -21744,9 +22533,9 @@ class _SLinePinPadPageState extends State<SLinePinPadPage> {
 
     return Scaffold(
       backgroundColor: bg,
-      appBar: AppBar(
+      appBar: slineGlassAppBar(
         backgroundColor: bg,
-        elevation: 0,
+        foregroundColor: keyFg,
         leading: IconButton(
           icon: Icon(Icons.close, color: keyFg),
           onPressed: () => Navigator.pop(context),
@@ -21908,7 +22697,7 @@ class _AccountsPageState extends State<AccountsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Аккаунты')),
+      appBar: slineGlassAppBar(title: const Text('Аккаунты')),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
@@ -22062,7 +22851,7 @@ class _SecondPinSettingsPageState extends State<SecondPinSettingsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Второй пароль')),
+      appBar: slineGlassAppBar(title: const Text('Второй пароль')),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
@@ -22213,7 +23002,7 @@ class _BindEmailPageState extends State<BindEmailPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Привязать почту')),
+      appBar: slineGlassAppBar(title: const Text('Привязать почту')),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
@@ -22335,7 +23124,7 @@ class _RecoveryCodesPageState extends State<RecoveryCodesPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Резервные коды')),
+      appBar: slineGlassAppBar(title: const Text('Резервные коды')),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
@@ -22461,7 +23250,7 @@ class _SessionsPageState extends State<SessionsPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: themeCtrl.bg,
-      appBar: AppBar(title: const Text('Сеансы')),
+      appBar: slineGlassAppBar(title: const Text('Сеансы')),
       body: loading
           ? const Center(child: CircularProgressIndicator())
           : sessions.isEmpty
@@ -22520,7 +23309,7 @@ class AppearancePage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: themeCtrl.bg,
-      appBar: AppBar(title: const Text('Оформление')),
+      appBar: slineGlassAppBar(title: const Text('Оформление')),
       body: AnimatedBuilder(
         animation: themeCtrl,
         builder: (_, __) => ListView(
@@ -22729,7 +23518,7 @@ class _CreateBotPageState extends State<CreateBotPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: themeCtrl.bg,
-      appBar: AppBar(title: const Text('Новый бот')),
+      appBar: slineGlassAppBar(title: const Text('Новый бот')),
       body: loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
@@ -22816,7 +23605,7 @@ class BotTokenPage extends StatelessWidget {
     final proxy = 'https://old-band-f00b.dimasik-228-dima-super.workers.dev';
     return Scaffold(
       backgroundColor: themeCtrl.bg,
-      appBar: AppBar(title: const Text('Токен бота')),
+      appBar: slineGlassAppBar(title: const Text('Токен бота')),
       body: ListView(
         padding: const EdgeInsets.all(20),
         children: [
@@ -22995,7 +23784,7 @@ class _BotVisualBuilderPageState extends State<BotVisualBuilderPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: themeCtrl.bg,
-      appBar: AppBar(title: Text('Конструктор: ${widget.botName}')),
+      appBar: slineGlassAppBar(title: Text('Конструктор: ${widget.botName}')),
       body: loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
@@ -23214,7 +24003,7 @@ class _CreateChannelPageState extends State<CreateChannelPage> {
       }
       if (!mounted) return;
       // Даже если второстепенные записи упали — открываем канал
-      Navigator.of(context).pushReplacement(MaterialPageRoute(
+      Navigator.of(context).pushReplacement(SLineChatRoute(
         builder: (_) => ChannelScreen(
           user: widget.user,
           channelId: id,
@@ -23255,11 +24044,12 @@ class _CreateChannelPageState extends State<CreateChannelPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: themeCtrl.bg,
-      appBar: AppBar(title: Text(step == 0
-          ? 'Новый канал'
-          : step == 1
-              ? 'Ссылка и доступ'
-              : 'Подписчики')),
+      appBar: slineGlassAppBar(
+          title: Text(step == 0
+              ? 'Новый канал'
+              : step == 1
+                  ? 'Ссылка и доступ'
+                  : 'Подписчики')),
       body: loading
           ? const Center(child: CircularProgressIndicator())
           : step == 0
@@ -23556,7 +24346,7 @@ class _CreateGroupPageState extends State<CreateGroupPage> {
         color: '#6D5DF6',
         bio: widget.user.uid,
       );
-      Navigator.of(context).pushReplacement(MaterialPageRoute(
+      Navigator.of(context).pushReplacement(SLineChatRoute(
         builder: (_) => ChatScreen(
           user: widget.user,
           peer: peer,
@@ -23592,7 +24382,7 @@ class _CreateGroupPageState extends State<CreateGroupPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: themeCtrl.bg,
-      appBar: AppBar(
+      appBar: slineGlassAppBar(
           title: Text(step == 0 ? 'Новая группа' : 'Участники')),
       body: loading
           ? const Center(child: CircularProgressIndicator())
@@ -23980,32 +24770,60 @@ class _ChannelScreenState extends State<ChannelScreen> {
                       Positioned(
                         right: 14,
                         bottom: 84 + MediaQuery.of(context).padding.bottom,
-                        child: Material(
-                          color: themeCtrl.light
-                              ? Colors.white.withValues(alpha: 0.72)
-                              : const Color(0xFF2A2F38)
-                                  .withValues(alpha: 0.85),
-                          shape: const CircleBorder(),
-                          elevation: 2,
-                          child: InkWell(
-                            customBorder: const CircleBorder(),
-                            onTap: () {
-                              if (scrollCtrl.hasClients) {
-                                scrollCtrl.animateTo(
-                                  scrollCtrl.position.maxScrollExtent,
-                                  duration: const Duration(milliseconds: 280),
-                                  curve: Curves.easeOutCubic,
-                                );
-                              }
-                            },
-                            child: const SizedBox(
-                              width: 44,
-                              height: 44,
-                              child: Icon(Icons.arrow_downward_rounded,
-                                  size: 22),
-                            ),
-                          ),
-                        ),
+                        child: slineUseLiquidGlass
+                            ? SLineGlass(
+                                radius: BorderRadius.circular(22),
+                                child: Material(
+                                  color: Colors.transparent,
+                                  shape: const CircleBorder(),
+                                  child: InkWell(
+                                    customBorder: const CircleBorder(),
+                                    onTap: () {
+                                      if (scrollCtrl.hasClients) {
+                                        scrollCtrl.animateTo(
+                                          scrollCtrl.position.maxScrollExtent,
+                                          duration:
+                                              const Duration(milliseconds: 280),
+                                          curve: Curves.easeOutCubic,
+                                        );
+                                      }
+                                    },
+                                    child: const SizedBox(
+                                      width: 44,
+                                      height: 44,
+                                      child: Icon(Icons.arrow_downward_rounded,
+                                          size: 22),
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : Material(
+                                color: themeCtrl.light
+                                    ? Colors.white.withValues(alpha: 0.72)
+                                    : const Color(0xFF2A2F38)
+                                        .withValues(alpha: 0.85),
+                                shape: const CircleBorder(),
+                                elevation: 2,
+                                child: InkWell(
+                                  customBorder: const CircleBorder(),
+                                  onTap: () {
+                                    if (scrollCtrl.hasClients) {
+                                      scrollCtrl.animateTo(
+                                        scrollCtrl.position.maxScrollExtent,
+                                        duration:
+                                            const Duration(milliseconds: 280),
+                                        curve: Curves.easeOutCubic,
+                                      );
+                                    }
+                                  },
+                                  child: const SizedBox(
+                                    width: 44,
+                                    height: 44,
+                                    child: Icon(Icons.arrow_downward_rounded,
+                                        size: 22),
+                                  ),
+                                ),
+                              ),
                       ),
                     Positioned(
                       left: 0,
@@ -24044,16 +24862,16 @@ class _ChannelScreenState extends State<ChannelScreen> {
     final status = slug.isNotEmpty && slug != 'channel' ? '@$slug' : 'канал';
     return PreferredSize(
       preferredSize: const Size.fromHeight(kToolbarHeight + 0.7),
-      child: ClipRect(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-          child: AppBar(
+      child: slineGlassTopBar(
+        child: AppBar(
             elevation: 0,
             scrolledUnderElevation: 0,
-            backgroundColor: (themeCtrl.light
-                    ? Colors.white
-                    : const Color(0xFF17212B))
-                .withValues(alpha: themeCtrl.light ? 0.88 : 0.92),
+            backgroundColor: slineUseLiquidGlass
+                ? Colors.transparent
+                : (themeCtrl.light
+                        ? Colors.white
+                        : const Color(0xFF17212B))
+                    .withValues(alpha: themeCtrl.light ? 0.88 : 0.92),
             surfaceTintColor: Colors.transparent,
             shadowColor: Colors.transparent,
             automaticallyImplyLeading: false,
@@ -24116,7 +24934,6 @@ class _ChannelScreenState extends State<ChannelScreen> {
             ]),
           ),
         ),
-      ),
     );
   }
 
@@ -24205,7 +25022,9 @@ class _ChannelScreenState extends State<ChannelScreen> {
     final replyVisible = (m.replyPreview != null || m.replyToId != null) &&
         m.type != 'circle';
     final w = MediaQuery.of(context).size.width;
-    return Align(
+    return GestureDetector(
+      onLongPress: () => _showChannelMsgMenu(m, me),
+      child: Align(
       alignment: m.type == 'gift'
           ? Alignment.center
           : (me ? Alignment.centerRight : Alignment.centerLeft),
@@ -24296,7 +25115,118 @@ class _ChannelScreenState extends State<ChannelScreen> {
           ],
         ),
       ),
+      ),
     );
+  }
+
+  void _showChannelMsgMenu(ChatMessage m, bool me) {
+    final own = m.senderId == widget.user.uid;
+    final hasText = m.content.trim().isNotEmpty;
+    if (!own && !hasText) return;
+    HapticFeedback.mediumImpact();
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final panel = Container(
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          decoration: slineUseLiquidGlass
+              ? null
+              : BoxDecoration(
+                  color: themeCtrl.light
+                      ? Colors.white
+                      : const Color(0xFF2A2F38),
+                  borderRadius: BorderRadius.circular(18),
+                ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (hasText)
+                ListTile(
+                  dense: true,
+                  leading:
+                      Icon(Icons.copy_rounded, color: themeCtrl.text, size: 22),
+                  title: const Text('Копировать текст',
+                      style: TextStyle(fontSize: 15)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    Clipboard.setData(ClipboardData(
+                        text: sanitizeChatText(m.content)));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Скопировано')),
+                    );
+                  },
+                ),
+              if (own)
+                ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.delete_outline_rounded,
+                      color: SLineColors.danger),
+                  title: const Text('Удалить пост',
+                      style: TextStyle(
+                          fontSize: 15, color: SLineColors.danger)),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _confirmDeleteOwnPost(m);
+                  },
+                ),
+            ],
+          ),
+        );
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            child: slineUseLiquidGlass
+                ? SLineGlass(
+                    radius: BorderRadius.circular(18),
+                    tint: slineGlassBarTint(),
+                    child: panel,
+                  )
+                : panel,
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _confirmDeleteOwnPost(ChatMessage m) async {
+    final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Удалить пост?'),
+            content: const Text('Пост будет удалён из канала для всех.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Отмена'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Удалить',
+                    style: TextStyle(color: SLineColors.danger)),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+    if (!ok || !mounted) return;
+    try {
+      await chatMsgsRef(chatKey).child(m.id).remove();
+      if (!mounted) return;
+      setState(() => messages.removeWhere((x) => x.id == m.id));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Пост удалён')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final msg = permissionHelp(e);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text(msg.isNotEmpty
+                ? msg
+                : 'Не удалось удалить пост: нет прав')),
+      );
+    }
   }
 
   Widget _buildMessageContent(ChatMessage m, bool me) {
@@ -24728,36 +25658,55 @@ class _ChannelScreenState extends State<ChannelScreen> {
   }
 
   Widget _bottomBarShell(Widget child) {
+    final content = SafeArea(top: false, child: child);
+    if (slineUseLiquidGlass) {
+      return SLineGlass(
+        radius: BorderRadius.zero,
+        tint: slineGlassBarTint(),
+        border: Border(
+          top: BorderSide(color: themeCtrl.line, width: 0.7),
+        ),
+        child: content,
+      );
+    }
     return Container(
       decoration: BoxDecoration(
         color: (themeCtrl.light ? Colors.white : const Color(0xFF17212B))
             .withValues(alpha: themeCtrl.light ? 0.94 : 0.96),
         border: Border(top: BorderSide(color: themeCtrl.line, width: 0.7)),
       ),
-      child: SafeArea(top: false, child: child),
+      child: content,
     );
   }
 
   Widget _buildSubscribeBar() {
+    final button = FilledButton.icon(
+      onPressed: _subscribe,
+      icon: const Icon(Icons.add_rounded, size: 20),
+      label: const Text('Подписаться',
+          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700)),
+      style: FilledButton.styleFrom(
+        backgroundColor:
+            slineUseLiquidGlass ? Colors.transparent : SLineColors.accentA,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(23)),
+      ),
+    );
     return _bottomBarShell(
       Padding(
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
         child: SizedBox(
           width: double.infinity,
           height: 46,
-          child: FilledButton.icon(
-            onPressed: _subscribe,
-            icon: const Icon(Icons.add_rounded, size: 20),
-            label: const Text('Подписаться',
-                style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700)),
-            style: FilledButton.styleFrom(
-              backgroundColor: SLineColors.accentA,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
-            ),
-          ),
+          child: slineUseLiquidGlass
+              ? SLineGlass(
+                  radius: BorderRadius.circular(23),
+                  tint: SLineColors.accentA.withValues(alpha: 0.88),
+                  child: button,
+                )
+              : button,
         ),
       ),
     );
@@ -24771,13 +25720,7 @@ class _ChannelScreenState extends State<ChannelScreen> {
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
             Expanded(
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 42),
-                decoration: BoxDecoration(
-                  color: themeCtrl.input,
-                  borderRadius: BorderRadius.circular(21),
-                  border: Border.all(color: themeCtrl.line, width: 0.7),
-                ),
+              child: slineComposerInput(
                 child: TextField(
                   controller: msgCtrl,
                   cursorColor: SLineColors.accentA,
@@ -24807,6 +25750,37 @@ class _ChannelScreenState extends State<ChannelScreen> {
               valueListenable: msgCtrl,
               builder: (_, v, __) {
                 final has = v.text.trim().isNotEmpty;
+                final button = SizedBox(
+                  width: 42,
+                  height: 42,
+                  child: sending
+                      ? const Padding(
+                          padding: EdgeInsets.all(11),
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white),
+                        )
+                      : Icon(Icons.send_rounded,
+                          color: has ? Colors.white : themeCtrl.muted,
+                          size: 20),
+                );
+                final ink = InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: (has && !sending) ? _send : null,
+                  child: button,
+                );
+                if (slineUseLiquidGlass) {
+                  return SLineGlass(
+                    radius: BorderRadius.circular(21),
+                    tint: has
+                        ? SLineColors.accentA.withValues(alpha: 0.88)
+                        : null,
+                    child: Material(
+                      color: Colors.transparent,
+                      shape: const CircleBorder(),
+                      child: ink,
+                    ),
+                  );
+                }
                 return Material(
                   color: has ? SLineColors.accentA : themeCtrl.input,
                   shape: CircleBorder(
@@ -24814,23 +25788,7 @@ class _ChannelScreenState extends State<ChannelScreen> {
                         ? BorderSide.none
                         : BorderSide(color: themeCtrl.line, width: 0.7),
                   ),
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    onTap: (has && !sending) ? _send : null,
-                    child: SizedBox(
-                      width: 42,
-                      height: 42,
-                      child: sending
-                          ? const Padding(
-                              padding: EdgeInsets.all(11),
-                              child: CircularProgressIndicator(
-                                  strokeWidth: 2, color: Colors.white),
-                            )
-                          : Icon(Icons.send_rounded,
-                              color: has ? Colors.white : themeCtrl.muted,
-                              size: 20),
-                    ),
-                  ),
+                  child: ink,
                 );
               },
             ),
@@ -24841,45 +25799,51 @@ class _ChannelScreenState extends State<ChannelScreen> {
   }
 
   Widget _buildMuteBar() {
+    final control = Material(
+      color: slineUseLiquidGlass ? Colors.transparent : themeCtrl.input,
+      borderRadius: BorderRadius.circular(23),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(23),
+        onTap: _toggleMute,
+        child: Container(
+          height: 46,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(23),
+            border: Border.all(color: themeCtrl.line, width: 0.7),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                muted
+                    ? Icons.notifications_active_rounded
+                    : Icons.notifications_off_rounded,
+                size: 20,
+                color: SLineColors.accentA,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                muted ? 'Включить звук' : 'Отключить звук',
+                style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: themeCtrl.text),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
     return _bottomBarShell(
       Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-        child: Material(
-          color: themeCtrl.input,
-          borderRadius: BorderRadius.circular(23),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(23),
-            onTap: _toggleMute,
-            child: Container(
-              height: 46,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(23),
-                border: Border.all(color: themeCtrl.line, width: 0.7),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    muted
-                        ? Icons.notifications_active_rounded
-                        : Icons.notifications_off_rounded,
-                    size: 20,
-                    color: SLineColors.accentA,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    muted ? 'Включить звук' : 'Отключить звук',
-                    style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w600,
-                        color: themeCtrl.text),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
+        child: slineUseLiquidGlass
+            ? SLineGlass(
+                radius: BorderRadius.circular(23),
+                child: control,
+              )
+            : control,
       ),
     );
   }
@@ -25238,14 +26202,15 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
     if (!context.mounted) return;
     await showModalBottomSheet(
       context: context,
-      backgroundColor: themeCtrl.panel,
+      backgroundColor:
+          slineUseLiquidGlass ? Colors.transparent : themeCtrl.panel,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
       ),
       builder: (ctx) {
         return StatefulBuilder(builder: (ctx, setSt) {
           final lv = levelOf(total);
-          return Padding(
+          final sheet = Padding(
             padding: EdgeInsets.fromLTRB(
                 16, 16, 16, 16 + MediaQuery.of(ctx).padding.bottom),
             child: Column(
@@ -25330,25 +26295,32 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
                           ];
                           final pick = await showModalBottomSheet<String>(
                             context: context,
-                            backgroundColor: themeCtrl.panel,
-                            builder: (c2) => GridView.count(
-                              crossAxisCount: 2,
-                              shrinkWrap: true,
-                              padding: const EdgeInsets.all(12),
-                              mainAxisSpacing: 8,
-                              crossAxisSpacing: 8,
-                              children: covers
-                                  .map((url) => GestureDetector(
-                                        onTap: () => Navigator.pop(c2, url),
-                                        child: ClipRRect(
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                          child: Image.network(url,
-                                              fit: BoxFit.cover),
-                                        ),
-                                      ))
-                                  .toList(),
-                            ),
+                            backgroundColor: slineUseLiquidGlass
+                                ? Colors.transparent
+                                : themeCtrl.panel,
+                            builder: (c2) {
+                              final sheet = GridView.count(
+                                crossAxisCount: 2,
+                                shrinkWrap: true,
+                                padding: const EdgeInsets.all(12),
+                                mainAxisSpacing: 8,
+                                crossAxisSpacing: 8,
+                                children: covers
+                                    .map((url) => GestureDetector(
+                                          onTap: () => Navigator.pop(c2, url),
+                                          child: ClipRRect(
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            child: Image.network(url,
+                                                fit: BoxFit.cover),
+                                          ),
+                                        ))
+                                    .toList(),
+                              );
+                              return slineUseLiquidGlass
+                                  ? slineGlassSheet(child: sheet)
+                                  : sheet;
+                            },
                           );
                           if (pick != null) {
                             await FirebaseDatabase.instance
@@ -25371,6 +26343,7 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
               ],
             ),
           );
+          return slineUseLiquidGlass ? slineGlassSheet(child: sheet) : sheet;
         });
       },
     );
@@ -25395,17 +26368,20 @@ class _GroupChannelInfoPageState extends State<GroupChannelInfoPage> {
           SliverAppBar(
             expandedHeight: 160,
             pinned: true,
-            backgroundColor: themeCtrl.panel,
-            flexibleSpace: FlexibleSpaceBar(
-              background: Container(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      SLineColors.accentB.withValues(alpha: 0.95),
-                      SLineColors.accentA.withValues(alpha: 0.8),
-                    ],
+            backgroundColor:
+                slineUseLiquidGlass ? Colors.transparent : themeCtrl.panel,
+            flexibleSpace: slineGlassSliverFlexible(
+              child: FlexibleSpaceBar(
+                background: Container(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        SLineColors.accentB.withValues(alpha: 0.95),
+                        SLineColors.accentA.withValues(alpha: 0.8),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -25740,7 +26716,9 @@ class InAppGalleryPicker extends StatefulWidget {
 class _InAppGalleryPickerState extends State<InAppGalleryPicker> {
   List<AssetEntity> assets = [];
   bool loading = true;
+  bool _picking = false;
   String? error;
+  String? _pickError;
 
   @override
   void initState() {
@@ -25749,17 +26727,22 @@ class _InAppGalleryPickerState extends State<InAppGalleryPicker> {
   }
 
   Future<void> _load() async {
-    setState(() {
-      loading = true;
-      error = null;
-    });
+    if (mounted) {
+      setState(() {
+        loading = true;
+        error = null;
+        _pickError = null;
+      });
+    }
     try {
       final perm = await PhotoManager.requestPermissionExtend();
       if (!perm.isAuth && !perm.hasAccess) {
-        setState(() {
-          loading = false;
-          error = 'Нет доступа к галерее';
-        });
+        if (mounted) {
+          setState(() {
+            loading = false;
+            error = 'Нет доступа к галерее';
+          });
+        }
         return;
       }
       final filter = FilterOptionGroup(
@@ -25773,23 +26756,31 @@ class _InAppGalleryPickerState extends State<InAppGalleryPicker> {
         filterOption: filter,
       );
       if (paths.isEmpty) {
-        setState(() {
-          loading = false;
-          assets = [];
-        });
+        if (mounted) {
+          setState(() {
+            loading = false;
+            assets = [];
+          });
+        }
         return;
       }
+      final path = paths.first;
       List<AssetEntity> list = [];
       try {
-        list = await paths.first.getAssetListRange(start: 0, end: 120);
-      } catch (_) {
+        final count = await path.assetCountAsync;
+        final end = count <= 0 ? 0 : (count > 120 ? 120 : count);
+        if (end > 0) {
+          list = await path.getAssetListRange(start: 0, end: end);
+        }
+      } catch (_) {}
+      if (list.isEmpty) {
         try {
-          list = await paths.first.getAssetListPaged(page: 0, size: 60);
-        } catch (e2) {
+          list = await path.getAssetListPaged(page: 0, size: 60);
+        } catch (e) {
           if (mounted) {
             setState(() {
               loading = false;
-              error = null;
+              error = 'Не удалось загрузить галерею: ${slErrorText(e)}';
               assets = [];
             });
           }
@@ -25800,13 +26791,14 @@ class _InAppGalleryPickerState extends State<InAppGalleryPicker> {
         setState(() {
           assets = list;
           loading = false;
+          error = null;
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
           loading = false;
-          error = null;
+          error = 'Не удалось открыть галерею: ${slErrorText(e)}';
           assets = [];
         });
       }
@@ -25814,118 +26806,201 @@ class _InAppGalleryPickerState extends State<InAppGalleryPicker> {
   }
 
   Future<void> _pick(AssetEntity a) async {
-    final f = await a.file;
-    if (f == null) return;
-    if (mounted) Navigator.pop(context, f.path);
+    if (_picking) return;
+    setState(() {
+      _picking = true;
+      _pickError = null;
+    });
+    try {
+      final f = await a.file;
+      if (f == null || f.path.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _picking = false;
+            _pickError = 'Не удалось получить файл. Попробуйте другое фото.';
+          });
+        }
+        return;
+      }
+      if (!mounted) return;
+      Navigator.pop(context, f.path);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _picking = false;
+          _pickError = 'Не удалось выбрать файл: ${slErrorText(e)}';
+        });
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final h = MediaQuery.of(context).size.height * 0.72;
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-        child: Container(
-          height: h,
-          color: themeCtrl.light
+    final h = MediaQuery.of(context).size.height * 0.78;
+    final panel = Container(
+      height: h,
+      color: slineUseLiquidGlass
+          ? null
+          : (themeCtrl.light
               ? Colors.white.withValues(alpha: 0.92)
-              : const Color(0xFF12181F).withValues(alpha: 0.95),
-          child: Column(
-            children: [
-              const SizedBox(height: 8),
+              : const Color(0xFF12181F).withValues(alpha: 0.95)),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          children: [
+            const SizedBox(height: 8),
+            Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: themeCtrl.muted.withValues(alpha: 0.4),
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 6, 8, 4),
+              child: Row(
+                children: [
+                  Text(
+                    widget.requestType == RequestType.video
+                        ? 'Видео'
+                        : 'Галерея',
+                    style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800,
+                        color: themeCtrl.text),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    tooltip: 'Обновить',
+                    onPressed: loading ? null : _load,
+                    icon: Icon(Icons.refresh_rounded,
+                        color: themeCtrl.muted),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Закрыть'),
+                  ),
+                ],
+              ),
+            ),
+            if (_pickError != null)
               Container(
-                width: 40,
-                height: 4,
+                width: double.infinity,
+                margin: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
-                  color: themeCtrl.muted.withValues(alpha: 0.4),
-                  borderRadius: BorderRadius.circular(2),
+                  color: SLineColors.danger.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
                 ),
+                child: Text(_pickError!,
+                    style: const TextStyle(
+                        color: SLineColors.danger, fontSize: 12.5)),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-                child: Row(
-                  children: [
-                    Text(
-                      widget.requestType == RequestType.video
-                          ? 'Видео'
-                          : 'Галерея',
-                      style: TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                          color: themeCtrl.text),
-                    ),
-                    const Spacer(),
-                    TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: const Text('Закрыть'),
-                    ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: loading
-                    ? const Center(child: CircularProgressIndicator())
-                    : error != null
-                        ? Center(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
+            if (_picking)
+              const LinearProgressIndicator(
+                  minHeight: 2, color: SLineColors.accentA),
+            Expanded(
+              child: loading
+                  ? const Center(child: CircularProgressIndicator())
+                  : error != null
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(error!,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(color: themeCtrl.muted)),
+                                const SizedBox(height: 12),
+                                Wrap(
+                                  alignment: WrapAlignment.center,
+                                  spacing: 8,
+                                  children: [
+                                    OutlinedButton(
+                                      onPressed: _load,
+                                      child: const Text('Повторить'),
+                                    ),
+                                    TextButton(
+                                      onPressed: () =>
+                                          PhotoManager.openSetting(),
+                                      child: const Text('Открыть настройки'),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : assets.isEmpty
+                          ? Center(
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  Text(error!,
+                                  Text('В галерее нет подходящих файлов',
                                       textAlign: TextAlign.center,
-                                      style: TextStyle(color: themeCtrl.muted)),
-                                  const SizedBox(height: 12),
-                                  TextButton(
-                                    onPressed: () =>
-                                        PhotoManager.openSetting(),
-                                    child: const Text('Открыть настройки'),
+                                      style: TextStyle(
+                                          color: themeCtrl.muted)),
+                                  const SizedBox(height: 8),
+                                  OutlinedButton(
+                                    onPressed: _load,
+                                    child: const Text('Обновить'),
                                   ),
                                 ],
                               ),
-                            ),
-                          )
-                        : assets.isEmpty
-                            ? Center(
-                                child: Text('Пусто',
-                                    style: TextStyle(color: themeCtrl.muted)))
-                            : GridView.builder(
-                                padding: const EdgeInsets.all(6),
-                                gridDelegate:
-                                    const SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 3,
-                                  crossAxisSpacing: 4,
-                                  mainAxisSpacing: 4,
-                                ),
-                                itemCount: assets.length,
-                                itemBuilder: (_, i) {
-                                  final a = assets[i];
-                                  return FutureBuilder<Uint8List?>(
-                                    future: a.thumbnailDataWithSize(
-                                        const ThumbnailSize(300, 300)),
-                                    builder: (_, s) {
-                                      return GestureDetector(
-                                        onTap: () => _pick(a),
-                                        child: ClipRRect(
-                                          borderRadius:
-                                              BorderRadius.circular(10),
-                                          child: s.data != null
-                                              ? Image.memory(s.data!,
-                                                  fit: BoxFit.cover)
-                                              : Container(
-                                                  color: themeCtrl.input),
-                                        ),
-                                      );
-                                    },
-                                  );
-                                },
+                            )
+                          : GridView.builder(
+                              padding:
+                                  const EdgeInsets.fromLTRB(6, 0, 6, 12),
+                              physics: const AlwaysScrollableScrollPhysics(),
+                              gridDelegate:
+                                  const SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 3,
+                                crossAxisSpacing: 4,
+                                mainAxisSpacing: 4,
                               ),
-              ),
-            ],
-          ),
+                              itemCount: assets.length,
+                              itemBuilder: (_, i) {
+                                final a = assets[i];
+                                return FutureBuilder<Uint8List?>(
+                                  future: a.thumbnailDataWithSize(
+                                      const ThumbnailSize(300, 300)),
+                                  builder: (_, s) {
+                                    return GestureDetector(
+                                      onTap: _picking ? null : () => _pick(a),
+                                      child: ClipRRect(
+                                        borderRadius:
+                                            BorderRadius.circular(10),
+                                        child: s.data != null
+                                            ? Image.memory(s.data!,
+                                                fit: BoxFit.cover)
+                                            : Container(
+                                                color: themeCtrl.input),
+                                      ),
+                                    );
+                                  },
+                                );
+                              },
+                            ),
+            ),
+          ],
         ),
       ),
+    );
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+      child: slineUseLiquidGlass
+          ? SLineGlass(
+              radius: const BorderRadius.vertical(top: Radius.circular(22)),
+              tint: slineGlassBarTint(),
+              child: panel,
+            )
+          : BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+              child: panel,
+            ),
     );
   }
 }
@@ -26131,7 +27206,7 @@ class _StartChatPageState extends State<StartChatPage> {
       return;
     }
     final key = dmPairKey(widget.user.uid, p.id);
-    Navigator.of(context).pushReplacement(MaterialPageRoute(
+    Navigator.of(context).pushReplacement(SLineChatRoute(
       builder: (_) => ChatScreen(
         user: widget.user,
         peer: p,
@@ -26156,7 +27231,7 @@ class _StartChatPageState extends State<StartChatPage> {
     final showSearch = qCtrl.text.trim().isNotEmpty;
     return Scaffold(
       backgroundColor: themeCtrl.bg,
-      appBar: AppBar(
+      appBar: slineGlassAppBar(
         leading: IconButton(
           icon: const Icon(Icons.close),
           onPressed: () => Navigator.pop(context),
@@ -26339,6 +27414,7 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
   int tab = 0; // 0 gallery 1 gift 2 file 3 location
   List<AssetEntity> assets = [];
   bool loading = true;
+  String? error;
   int scoinBal = 0;
 
   @override
@@ -26359,10 +27435,21 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
   }
 
   Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        loading = true;
+        error = null;
+      });
+    }
     try {
       final perm = await PhotoManager.requestPermissionExtend();
       if (!perm.isAuth && !perm.hasAccess) {
-        setState(() => loading = false);
+        if (mounted) {
+          setState(() {
+            loading = false;
+            error = 'Нет доступа к галерее';
+          });
+        }
         return;
       }
       final filter = FilterOptionGroup(
@@ -26376,25 +27463,52 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
         filterOption: filter,
       );
       if (paths.isEmpty) {
-        setState(() => loading = false);
+        if (mounted) {
+          setState(() {
+            assets = [];
+            loading = false;
+          });
+        }
         return;
       }
+      final path = paths.first;
       List<AssetEntity> list = [];
       try {
-        list = await paths.first.getAssetListRange(start: 0, end: 80);
-      } catch (_) {
+        final count = await path.assetCountAsync;
+        final end = count <= 0 ? 0 : (count > 80 ? 80 : count);
+        if (end > 0) {
+          list = await path.getAssetListRange(start: 0, end: end);
+        }
+      } catch (_) {}
+      if (list.isEmpty) {
         try {
-          list = await paths.first.getAssetListPaged(page: 0, size: 40);
-        } catch (_) {}
+          list = await path.getAssetListPaged(page: 0, size: 40);
+        } catch (e) {
+          if (mounted) {
+            setState(() {
+              loading = false;
+              error = 'Не удалось загрузить галерею: ${slErrorText(e)}';
+              assets = [];
+            });
+          }
+          return;
+        }
       }
       if (mounted) {
         setState(() {
           assets = list;
           loading = false;
+          error = null;
         });
       }
-    } catch (_) {
-      if (mounted) setState(() => loading = false);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          loading = false;
+          error = 'Не удалось открыть галерею: ${slErrorText(e)}';
+          assets = [];
+        });
+      }
     }
   }
 
@@ -26463,12 +27577,15 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
   @override
   Widget build(BuildContext context) {
     final h = MediaQuery.of(context).size.height * 0.55;
-    return Container(
+    final panel = Container(
       height: h,
-      decoration: BoxDecoration(
-        color: themeCtrl.panel,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-      ),
+      decoration: slineUseLiquidGlass
+          ? null
+          : BoxDecoration(
+              color: themeCtrl.panel,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(16)),
+            ),
       child: Column(children: [
         const SizedBox(height: 8),
         Container(
@@ -26485,19 +27602,43 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
                   ? const Center(child: CircularProgressIndicator())
                   : assets.isEmpty
                       ? Center(
-                          child: TextButton.icon(
-                            onPressed: () async {
-                              try {
-                                final x = await ImagePicker().pickImage(
-                                    source: ImageSource.gallery);
-                                if (x == null) return;
-                                widget.onPickAsset(x.path, false);
-                              } catch (_) {
-                                widget.onPhoto();
-                              }
-                            },
-                            icon: const Icon(Icons.photo_library),
-                            label: const Text('Выбрать фото'),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (error != null) ...[
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 24),
+                                  child: Text(
+                                    error!,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color: themeCtrl.muted),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                              ],
+                              TextButton.icon(
+                                onPressed: _load,
+                                icon: const Icon(Icons.refresh_rounded),
+                                label: const Text('Обновить галерею'),
+                              ),
+                              TextButton.icon(
+                                onPressed: () async {
+                                  try {
+                                    final x = await ImagePicker().pickImage(
+                                        source: ImageSource.gallery);
+                                    if (x == null) return;
+                                    widget.onPickAsset(x.path, false);
+                                  } catch (_) {
+                                    widget.onPhoto();
+                                  }
+                                },
+                                icon: const Icon(Icons.photo_library),
+                                label: const Text('Выбрать фото'),
+                              ),
+                            ],
                           ),
                         )
                       : GridView.builder(
@@ -26660,6 +27801,17 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
         ),
       ]),
     );
+    if (slineUseLiquidGlass) {
+      return ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+        child: SLineGlass(
+          radius: const BorderRadius.vertical(top: Radius.circular(22)),
+          tint: slineGlassBarTint(),
+          child: panel,
+        ),
+      );
+    }
+    return panel;
   }
 
   Widget _tab(IconData icon, String label, int i) {
@@ -26838,13 +27990,55 @@ class _PostsPageState extends State<PostsPage> {
     }
   }
 
+  Future<void> _confirmDeletePost(String postId) async {
+    if (postId.isEmpty) return;
+    final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Удалить пост?'),
+            content: const Text('Пост будет удалён для всех пользователей.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Отмена'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Удалить',
+                    style: TextStyle(color: SLineColors.danger)),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+    if (ok != true || !mounted) return;
+    try {
+      await FirebaseDatabase.instance.ref('tables/posts/$postId').remove();
+      if (!mounted) return;
+      setState(() {
+        posts.removeWhere((p) => (p['id'] ?? '').toString() == postId);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Пост удалён')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final msg = permissionHelp(e);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text(msg.isNotEmpty
+                ? msg
+                : 'Не удалось удалить пост: нет прав')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: themeCtrl.bg,
-      appBar: AppBar(
+      appBar: slineGlassAppBar(
         title: const Text('Посты'),
-        backgroundColor: themeCtrl.panel,
         actions: [
           IconButton(
             icon: const Icon(Icons.add),
@@ -26889,6 +28083,8 @@ class _PostsPageState extends State<PostsPage> {
                     final at = (post['created_at'] ?? '').toString();
                     final authorId = (post['author_id'] ?? post['user_id'] ?? '')
                         .toString();
+                    final ownerId = (post['user_id'] ?? '').toString();
+                    final isMine = ownerId == widget.user.uid;
                     final postId = (post['id'] ?? '').toString();
                     final likesMap = post['likes'] is Map
                         ? Map<String, dynamic>.from(post['likes'] as Map)
@@ -26953,6 +28149,31 @@ class _PostsPageState extends State<PostsPage> {
                                 ],
                               ),
                             ),
+                            if (isMine && postId.isNotEmpty)
+                              PopupMenuButton<String>(
+                                tooltip: 'Действия с постом',
+                                padding: EdgeInsets.zero,
+                                icon: Icon(Icons.more_vert_rounded,
+                                    color: themeCtrl.muted),
+                                onSelected: (v) {
+                                  if (v == 'delete') {
+                                    _confirmDeletePost(postId);
+                                  }
+                                },
+                                itemBuilder: (_) => const [
+                                  PopupMenuItem(
+                                    value: 'delete',
+                                    child: Row(children: [
+                                      Icon(Icons.delete_outline_rounded,
+                                          color: SLineColors.danger, size: 20),
+                                      SizedBox(width: 8),
+                                      Text('Удалить пост',
+                                          style: TextStyle(
+                                              color: SLineColors.danger)),
+                                    ]),
+                                  ),
+                                ],
+                              ),
                           ]),
                           if (text.isNotEmpty) ...[
                             const SizedBox(height: 10),
@@ -27044,11 +28265,12 @@ class _PostsPageState extends State<PostsPage> {
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: themeCtrl.panel,
+      backgroundColor:
+          slineUseLiquidGlass ? Colors.transparent : themeCtrl.panel,
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
       builder: (ctx) {
-        return Padding(
+        final sheet = Padding(
           padding: EdgeInsets.only(
             left: 16,
             right: 16,
@@ -27182,6 +28404,7 @@ class _PostsPageState extends State<PostsPage> {
             ],
           ),
         );
+        return slineUseLiquidGlass ? slineGlassSheet(child: sheet) : sheet;
       },
     );
   }
