@@ -10791,20 +10791,12 @@ class _ChatsStoriesHeaderDelegate extends SliverPersistentHeaderDelegate {
       return SLineGlass(
         radius: const BorderRadius.vertical(bottom: Radius.circular(20)),
         tint: slineGlassBarTint(),
-        border: Border(
-          bottom: BorderSide(color: themeCtrl.line, width: 0.6),
-        ),
+        border: Border.all(color: Colors.transparent, width: 0),
         child: clipped,
       );
     }
     return DecoratedBox(
-      decoration: BoxDecoration(
-        color: themeCtrl.bg,
-        border: Border(
-          bottom: BorderSide(
-              color: themeCtrl.line.withValues(alpha: 0.5), width: 0.5),
-        ),
-      ),
+      decoration: BoxDecoration(color: themeCtrl.bg),
       child: clipped,
     );
   }
