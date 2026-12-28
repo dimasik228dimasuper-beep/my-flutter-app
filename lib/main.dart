@@ -5,7 +5,6 @@ import 'dart:math' as math;
 import 'dart:ui';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
-import 'package:liquid_glass_easy/liquid_glass_easy.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -436,13 +435,32 @@ class _DlImageState extends State<_DlImage> {
   }
 }
 
+/// Форма стеклянной поверхности для официального liquid_glass_widgets.
+LiquidShape slineGlassShapeFor(BorderRadius r) {
+  double x(Radius v) => v.x;
+  final tl = x(r.topLeft);
+  final tr = x(r.topRight);
+  final bl = x(r.bottomLeft);
+  final br = x(r.bottomRight);
+  if ((tl - tr).abs() < 0.01 &&
+      (tl - bl).abs() < 0.01 &&
+      (tl - br).abs() < 0.01) {
+    return LiquidRoundedSuperellipse(borderRadius: tl);
+  }
+  return LiquidVerticalRoundedSuperellipse(
+    topRadius: math.max(tl, tr),
+    bottomRadius: math.max(bl, br),
+  );
+}
+
 class SLineGlass extends StatelessWidget {
   final Widget child;
   final double blur;
   final BorderRadius? radius;
   final Color? tint;
   final Border? border;
-  /// true = liquid_glass_easy (рефракция / frost как TG iOS)
+  /// true = жидкое стекло (iPhone: официальный liquid_glass_widgets,
+  /// остальные платформы: прежний blur-fallback).
   final bool liquid;
   const SLineGlass({
     super.key,
@@ -462,44 +480,43 @@ class SLineGlass extends StatelessWidget {
         (isLight
             ? Colors.white.withValues(alpha: 0.18)
             : const Color(0xFF1C1C1E).withValues(alpha: 0.22));
-    final corner = radius == null ? 16.0 : r.topLeft.x;
     final rim = isLight
         ? Colors.white.withValues(alpha: 0.55)
         : Colors.white.withValues(alpha: 0.16);
-
-    if (liquid) {
-      return ClipRRect(
+    final framed = Container(
+      decoration: BoxDecoration(
         borderRadius: r,
-        child: LiquidGlassLens(
-          style: LiquidGlassStyle(
-            shape: LiquidGlassShape.continuousRoundedRectangle(
-              cornerRadius: corner,
-            ),
-            appearance: LiquidGlassAppearance(
-              color: base,
-              saturation: isLight ? 1.1 : 1.15,
-              blur: LiquidGlassBlur(sigmaX: 2.2, sigmaY: 2.2),
-            ),
-            refraction: LiquidGlassRefraction(
-              refractionType: OpticalRefraction(
-                refraction: 1.5,
-                refractionWidth: 24,
-                depth: 0.7,
-              ),
-            ),
-          ),
-          child: Container(
-            decoration: BoxDecoration(
-              borderRadius: r,
-              border: border ?? Border.all(color: rim, width: 0.65),
-            ),
-            child: child,
-          ),
+        border: border ?? Border.all(color: rim, width: 0.65),
+      ),
+      child: child,
+    );
+
+    if (liquid && slineUseLiquidGlass) {
+      // iPhone: официальный пакет liquid_glass_widgets (GlassContainer).
+      // GlassQuality.standard — lightweight shader + живой BackdropFilter:
+      // без захвата кадра (toImage), поэтому нет чёрной вспышки в шапке.
+      final sigma = (blur * 0.45).clamp(4.0, 14.0).toDouble();
+      return GlassContainer(
+        shape: slineGlassShapeFor(r),
+        settings: LiquidGlassSettings(
+          glassColor: base,
+          blur: sigma,
+          thickness: 24,
+          refractiveIndex: 1.5,
+          chromaticAberration: 0.2,
+          lightIntensity: 0.6,
+          lightAngle: 0.75 * math.pi,
+          saturation: isLight ? 1.2 : 1.3,
+          ambientStrength: 0.6,
         ),
+        quality: GlassQuality.standard,
+        useOwnLayer: true,
+        clipBehavior: Clip.antiAlias,
+        child: framed,
       );
     }
 
-    // fallback без пакета
+    // fallback без пакета (Android / liquid=false)
     return ClipRRect(
       borderRadius: r,
       child: BackdropFilter(
@@ -523,6 +540,36 @@ bool get slineUseLiquidGlass => Platform.isIOS;
 Color slineGlassBarTint() => themeCtrl.light
     ? Colors.white.withValues(alpha: 0.42)
     : const Color(0xFF1C1C1E).withValues(alpha: 0.42);
+
+/// Круглая стеклянная кнопка для iPhone (iOS 26): назад, аватар, вложения.
+Widget slineIosGlassCircleButton({
+  required IconData icon,
+  required VoidCallback? onTap,
+  double size = 44,
+  double iconSize = 22,
+  Color? color,
+  Color? tint,
+  String? tooltip,
+}) {
+  final btn = SLineGlass(
+    radius: BorderRadius.circular(size / 2),
+    tint: tint ?? slineGlassBarTint(),
+    child: Material(
+      color: Colors.transparent,
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Icon(icon, size: iconSize, color: color ?? themeCtrl.text),
+        ),
+      ),
+    ),
+  );
+  return tooltip == null ? btn : Tooltip(message: tooltip, child: btn);
+}
 
 /// Шапка раздела: на iOS — жидкое стекло, на Android — обычный Padding.
 class SLineGlassHeader extends StatelessWidget {
@@ -705,13 +752,23 @@ Widget slineGlassSliverFlexible({required Widget child}) {
             right: 0,
             height: kToolbarHeight + MediaQuery.of(ctx).padding.top,
             child: IgnorePointer(
-              child: Opacity(
-                opacity: opacity,
-                child: SLineGlass(
-                  radius: BorderRadius.zero,
-                  tint: slineGlassBarTint(),
-                  child: const SizedBox.expand(),
+              // Без Opacity-слоя (saveLayer): на iPhone стекло само по себе
+              // живое, а Opacity поверх BackdropFilter давал чёрную шапку.
+              // Плавно проявляем через прозрачность тонировки и каймы.
+              child: SLineGlass(
+                radius: BorderRadius.zero,
+                tint: slineGlassBarTint().withValues(
+                    alpha: slineGlassBarTint().a * opacity),
+                border: Border.all(
+                  color: (themeCtrl.light
+                          ? Colors.white.withValues(alpha: 0.55)
+                          : Colors.white.withValues(alpha: 0.16))
+                      .withValues(
+                          alpha:
+                              (themeCtrl.light ? 0.55 : 0.16) * opacity),
+                  width: 0.65,
                 ),
+                child: const SizedBox.expand(),
               ),
             ),
           ),
@@ -1013,11 +1070,81 @@ class _TgIosBottomBar extends StatelessWidget {
     (Icons.settings_rounded, 'Настройки'),
   ];
 
+  /// iPhone (iOS 26 style): плавающая стеклянная капсула на официальном
+  /// liquid_glass_widgets (GlassTabBar.bottom, GlassQuality.standard).
+  Widget _buildIosGlassTabBar(BuildContext context) {
+    final isLight = themeCtrl.light;
+    final isTablet = slineIsTabletSplit(MediaQuery.sizeOf(context));
+    final glassColor = isLight
+        ? Colors.white.withValues(alpha: 0.62)
+        : const Color(0xFF1C1C1E).withValues(alpha: 0.58);
+    final unselected = isLight
+        ? const Color(0xFF3A3A3C)
+        : Colors.white.withValues(alpha: 0.94);
+    final settings = LiquidGlassSettings(
+      glassColor: glassColor,
+      blur: 10,
+      thickness: 22,
+      refractiveIndex: 1.5,
+      chromaticAberration: 0.25,
+      lightIntensity: 0.6,
+      lightAngle: 0.75 * math.pi,
+      saturation: isLight ? 1.2 : 1.25,
+      ambientStrength: 0.4,
+    );
+    final bar = GlassTabBar.bottom(
+      tabs: [
+        for (final it in _items)
+          GlassTab(
+            icon: Icon(it.$1),
+            label: it.$2,
+            semanticLabel: it.$2,
+          ),
+      ],
+      selectedIndex: index,
+      onTabSelected: onChanged,
+      settings: settings,
+      quality: GlassQuality.standard,
+      backgroundQuality: GlassQuality.standard,
+      barHeight: isTablet ? 56 : 62,
+      barBorderRadius: GlassDefaults.capsuleRadius,
+      horizontalPadding: isTablet ? 14 : 22,
+      verticalPadding: isTablet ? 8 : 10,
+      iconSize: isTablet ? 23 : 24,
+      labelFontSize: isTablet ? 10.5 : 11,
+      iconLabelSpacing: 3,
+      spacing: 4,
+      tabPadding: const EdgeInsets.symmetric(horizontal: 4),
+      indicatorColor: isLight
+          ? Colors.white.withValues(alpha: 0.45)
+          : Colors.black.withValues(alpha: 0.34),
+      showIndicator: true,
+      enableBlend: true,
+      groupBackdrop: true,
+      adaptiveBrightness: false,
+      interactionBehavior: GlassInteractionBehavior.full,
+      pressScale: 1.04,
+      maskingQuality: MaskingQuality.high,
+      selectedIconColor: SLineColors.accentA,
+      selectedLabelColor: SLineColors.accentA,
+      unselectedIconColor: unselected,
+      unselectedLabelColor: unselected,
+    );
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.only(bottom: 6),
+      child: bar,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: themeCtrl,
       builder: (context, _) {
+        if (slineUseLiquidGlass) {
+          return _buildIosGlassTabBar(context);
+        }
         final isTablet = slineIsTabletSplit(MediaQuery.sizeOf(context));
         final bottomInset = MediaQuery.paddingOf(context).bottom;
         final barH = isTablet ? 52.0 : 56.0;
@@ -1042,21 +1169,6 @@ class _TgIosBottomBar extends StatelessWidget {
             ),
           ),
         );
-        if (slineUseLiquidGlass) {
-          return SLineGlass(
-            radius: const BorderRadius.vertical(top: Radius.circular(22)),
-            tint: slineGlassBarTint(),
-            border: Border(
-              top: BorderSide(
-                color: themeCtrl.light
-                    ? Colors.white.withValues(alpha: 0.55)
-                    : Colors.white.withValues(alpha: 0.16),
-                width: 0.7,
-              ),
-            ),
-            child: content,
-          );
-        }
         return DecoratedBox(
           decoration: BoxDecoration(
             color: themeCtrl.panel,
@@ -1972,12 +2084,7 @@ Future<void> main() async {
     FlutterError.presentError(details);
   };
   try {
-    await LiquidGlassShaders.ensureLoaded();
-  try { await LiquidGlassWidgets.initialize(); } catch (_) {}
-  } catch (_) {}
-  try {
-    // На Skia/Web — lite (frost), на Impeller — полная рефракция
-    LiquidGlassEngine.liteGlassOnSkia = true;
+    await LiquidGlassWidgets.initialize();
   } catch (_) {}
   String? initError;
   // iOS часто уже инициализирует Firebase из GoogleService-Info.plist —
@@ -7895,6 +8002,14 @@ class _MainShellState extends State<MainShell>
                     ),
                     builder: (_, child) {
                       final t = Curves.easeOutCubic.transform(_tabAnim.value);
+                      // iPhone: без Opacity-слоя (saveLayer поверх стекла давал
+                      // чёрную вспышку вверху при переключении вкладок).
+                      if (slineUseLiquidGlass) {
+                        return Transform.translate(
+                          offset: Offset(0, 10 * (1 - t)),
+                          child: child,
+                        );
+                      }
                       return Opacity(
                         opacity: 0.45 + 0.55 * t,
                         child: Transform.translate(
@@ -9904,7 +10019,10 @@ class _ChatsPageState extends State<ChatsPage> {
                 ),
                 // Место под стеклянную нижнюю панель (контент просвечивает)
                 SliverToBoxAdapter(
-                    child: SizedBox(height: selectMode ? 80 : 88)),
+                    child: SizedBox(
+                        height: selectMode
+                            ? 80
+                            : (slineUseLiquidGlass ? 134 : 88))),
               ],
             ), // CustomScrollView
           ), // Expanded
@@ -14954,6 +15072,221 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
+  /// iPhone (iOS 26): плавающая шапка чата — круглая стеклянная кнопка «назад»,
+  /// стеклянная капсула с именем/статусом и круглая аватарка в стекле.
+  Widget _buildIosChatHeader({
+    required Profile peer,
+    required String name,
+    required String? avatarUrl,
+    required String status,
+  }) {
+    final isLight = themeCtrl.light;
+    final tint = isLight
+        ? Colors.white.withValues(alpha: 0.52)
+        : const Color(0xFF2C2C2E).withValues(alpha: 0.56);
+    final showBack = !widget.embedded || _selecting;
+    final titleTap = _selecting
+        ? null
+        : peer.isSaved
+            ? () => _openSavedTabs()
+            : _isGroupOrChannel
+                ? () => _openGroupOrChannelInfo()
+                : () {
+                    Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) => ProfilePage(
+                            user: widget.user, profile: peer, isMe: false)));
+                  };
+    final titlePill = SLineGlass(
+      radius: BorderRadius.circular(23),
+      tint: tint,
+      child: SizedBox(
+        height: 46,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Center(
+            child: _selecting
+                ? Text(
+                    'Выбрано: ${_selectedMsgIds.length}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: themeCtrl.text,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 16,
+                    ),
+                  )
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text.rich(
+                        TextSpan(
+                          text: peer.isSaved ? 'Избранное' : name,
+                          children: [
+                            if (peer.isVerified)
+                              WidgetSpan(
+                                alignment: PlaceholderAlignment.middle,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(left: 4),
+                                  child: Icon(Icons.verified_rounded,
+                                      color: SLineColors.accentA, size: 15),
+                                ),
+                              ),
+                          ],
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
+                          color: themeCtrl.text,
+                          height: 1.15,
+                        ),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        status,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.15,
+                          fontStyle: peerTyping
+                              ? FontStyle.italic
+                              : FontStyle.normal,
+                          color: peerTyping
+                              ? SLineColors.accentA
+                              : themeCtrl.muted,
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      ),
+    );
+    return Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+          child: SizedBox(
+            height: 46,
+            child: Row(
+              children: [
+                if (showBack) ...[
+                  slineIosGlassCircleButton(
+                    icon: _selecting
+                        ? Icons.close_rounded
+                        : Icons.arrow_back_ios_new_rounded,
+                    size: 44,
+                    iconSize: 20,
+                    tint: tint,
+                    onTap: () {
+                      if (_selecting) {
+                        _exitMsgSelection();
+                      } else {
+                        Navigator.of(context).maybePop();
+                      }
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: titleTap == null
+                      ? titlePill
+                      : GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: titleTap,
+                          child: titlePill,
+                        ),
+                ),
+                const SizedBox(width: 8),
+                if (peer.isSaved)
+                  slineIosGlassCircleButton(
+                    icon: Icons.bookmark_rounded,
+                    size: 44,
+                    iconSize: 22,
+                    color: const Color(0xFFF5A623),
+                    tint: tint,
+                    onTap: null,
+                  )
+                else
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (_isGroupOrChannel) {
+                        _openGroupOrChannelInfo();
+                        return;
+                      }
+                      Navigator.of(context).push(MaterialPageRoute(
+                          builder: (_) => ProfilePage(
+                              user: widget.user,
+                              profile: peer,
+                              isMe: false)));
+                    },
+                    child: SLineGlass(
+                      radius: BorderRadius.circular(22),
+                      tint: tint,
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: _Avatar(
+                            name: name,
+                            color: peer.colorValue,
+                            url: avatarUrl,
+                            size: 40,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildContactBannerRow() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Добавить ${widget.peer.displayName} в контакты?',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: themeCtrl.text,
+              ),
+            ),
+          ),
+          TextButton(
+              onPressed: () => setState(() => contactBannerDismissed = true),
+              child: const Text('Отмена')),
+          const SizedBox(width: 4),
+          FilledButton(
+            onPressed: _addContact,
+            style: FilledButton.styleFrom(
+              backgroundColor: SLineColors.accentA,
+              visualDensity: VisualDensity.compact,
+            ),
+            child: const Text('Добавить'),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -14986,6 +15319,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
     final screenW = MediaQuery.of(context).size.width;
     final embedded = widget.embedded;
+    // Высота плавающей стеклянной шапки (iOS 26): 6 + 46 + запас.
+    final chatTopPad = MediaQuery.of(context).padding.top +
+        (slineUseLiquidGlass ? 56.0 : kToolbarHeight);
     final wall = themeCtrl.chatWallpaper ??
         (themeCtrl.light
             ? const Color(0xFFC8E6C9)
@@ -15023,7 +15359,11 @@ class _ChatScreenState extends State<ChatScreen> {
       resizeToAvoidBottomInset: true,
       // Обои и сообщения заходят под шапку — без серой «рамки»
       extendBodyBehindAppBar: true,
-      appBar: PreferredSize(
+      // iPhone: плавающая стеклянная шапка (iOS 26) рисуется поверх body,
+      // на Android — прежний полноширинный AppBar.
+      appBar: slineUseLiquidGlass
+          ? null
+          : PreferredSize(
         preferredSize: const Size.fromHeight(kToolbarHeight + 0.7),
         child: slineGlassTopBar(
           child: AppBar(
@@ -15200,48 +15540,27 @@ class _ChatScreenState extends State<ChatScreen> {
             !contactBannerDismissed)
           // Баннер только для личных чатов (не группы/каналы)
           Padding(
-            padding: EdgeInsets.only(
-              top: MediaQuery.of(context).padding.top + kToolbarHeight,
+            padding: EdgeInsets.fromLTRB(
+              slineUseLiquidGlass ? 10 : 0,
+              chatTopPad,
+              slineUseLiquidGlass ? 10 : 0,
+              slineUseLiquidGlass ? 4 : 0,
             ),
-            child: Material(
-              elevation: 2,
-              color: themeCtrl.light
-                  ? const Color(0xFFE3F2FD)
-                  : const Color(0xFF1B2A40),
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Добавить ${widget.peer.displayName} в контакты?',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: themeCtrl.text,
-                        ),
-                      ),
-                    ),
-                    TextButton(
-                        onPressed: () =>
-                            setState(() => contactBannerDismissed = true),
-                        child: const Text('Отмена')),
-                    const SizedBox(width: 4),
-                    FilledButton(
-                      onPressed: _addContact,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: SLineColors.accentA,
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      child: const Text('Добавить'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+            child: slineUseLiquidGlass
+                ? SLineGlass(
+                    radius: BorderRadius.circular(24),
+                    tint: themeCtrl.light
+                        ? Colors.white.withValues(alpha: 0.52)
+                        : const Color(0xFF2C2C2E).withValues(alpha: 0.56),
+                    child: _buildContactBannerRow(),
+                  )
+                : Material(
+                    elevation: 2,
+                    color: themeCtrl.light
+                        ? const Color(0xFFE3F2FD)
+                        : const Color(0xFF1B2A40),
+                    child: _buildContactBannerRow(),
+                  ),
           ),
         Expanded(
           child: Stack(
@@ -15286,9 +15605,10 @@ class _ChatScreenState extends State<ChatScreen> {
             // низ: место под прозрачную панель (сообщения видны «сквозь» неё)
             padding: EdgeInsets.fromLTRB(
                 12,
-                8 + MediaQuery.of(context).padding.top + kToolbarHeight,
+                8 + chatTopPad,
                 12,
-                88 + MediaQuery.of(context).padding.bottom),
+                (slineUseLiquidGlass ? 76 : 88) +
+                    MediaQuery.of(context).padding.bottom),
             itemCount: messages.length + pendingLocal.length,
             itemBuilder: (_, i) {
               final all = [...messages, ...pendingLocal];
@@ -15592,7 +15912,8 @@ class _ChatScreenState extends State<ChatScreen> {
             if (showScrollDown)
               Positioned(
                 right: 14,
-                bottom: 90 + MediaQuery.of(context).padding.bottom,
+                bottom: (slineUseLiquidGlass ? 78 : 90) +
+                    MediaQuery.of(context).padding.bottom,
                 child: slineUseLiquidGlass
                     ? SLineGlass(
                         radius: BorderRadius.circular(22),
@@ -15732,6 +16053,14 @@ class _ChatScreenState extends State<ChatScreen> {
       ), // Expanded
         ], // Column children
       ), // Column
+        // iPhone (iOS 26): плавающая стеклянная шапка поверх чата.
+        if (slineUseLiquidGlass)
+          _buildIosChatHeader(
+            peer: peer,
+            name: headerName,
+            avatarUrl: headerAvatar,
+            status: statusText,
+          ),
       ], // body Stack children
     ), // body Stack
       ), // Scaffold
@@ -15868,52 +16197,74 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _buildComposerBar() {
     final bottom = MediaQuery.of(context).padding.bottom;
+    final composerTint = themeCtrl.light
+        ? Colors.white.withValues(alpha: 0.52)
+        : const Color(0xFF2C2C2E).withValues(alpha: 0.56);
+    // Превью ответа: iPhone — плавающая стеклянная капсула, Android — как было.
+    final replyRow = replyTo == null
+        ? null
+        : Row(children: [
+            Container(
+              width: 3,
+              height: 30,
+              decoration: BoxDecoration(
+                color: SLineColors.accentA,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(width: 8),
+            const Icon(Icons.reply_rounded,
+                size: 16, color: SLineColors.accentA),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                replyTo!.content.isEmpty
+                    ? replyTo!.type
+                    : replyTo!.content,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: themeCtrl.text, fontSize: 14),
+              ),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: Icon(Icons.close_rounded,
+                  size: 18, color: themeCtrl.muted),
+              onPressed: () => setState(() => replyTo = null),
+            ),
+          ]);
+    final replyPreview = replyRow == null
+        ? null
+        : Padding(
+            padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+            child: slineUseLiquidGlass
+                ? SLineGlass(
+                    radius: BorderRadius.circular(22),
+                    tint: composerTint,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
+                      child: replyRow,
+                    ),
+                  )
+                : Container(
+                    padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
+                    decoration: BoxDecoration(
+                      color: themeCtrl.input,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: replyRow,
+                  ),
+          );
     final content = Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (replyTo != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(8, 4, 4, 4),
-                decoration: BoxDecoration(
-                  color: themeCtrl.input,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(children: [
-                  Container(
-                    width: 3,
-                    height: 30,
-                    decoration: BoxDecoration(
-                      color: SLineColors.accentA,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Icon(Icons.reply_rounded,
-                      size: 16, color: SLineColors.accentA),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      replyTo!.content.isEmpty
-                          ? replyTo!.type
-                          : replyTo!.content,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: themeCtrl.text, fontSize: 14),
-                    ),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: Icon(Icons.close_rounded,
-                        size: 18, color: themeCtrl.muted),
-                    onPressed: () => setState(() => replyTo = null),
-                  ),
-                ]),
-              ),
-            ),
+          if (replyPreview != null) replyPreview,
           Padding(
-            padding: EdgeInsets.fromLTRB(8, 6, 8, 6 + bottom),
+            padding: EdgeInsets.fromLTRB(
+                slineUseLiquidGlass ? 10 : 8,
+                6,
+                slineUseLiquidGlass ? 10 : 8,
+                (slineUseLiquidGlass ? 8 : 6) + bottom),
             // Кнопка микрофона не размонтируется при старте записи —
             // иначе long-press обрывается и нельзя сразу тянуть вверх/влево
             child: Row(
@@ -15923,13 +16274,14 @@ class _ChatScreenState extends State<ChatScreen> {
                   slineUseLiquidGlass
                       ? SLineGlass(
                           radius: BorderRadius.circular(21),
+                          tint: composerTint,
                           child: SizedBox(
                             width: 42,
                             height: 42,
                             child: IconButton(
                               padding: EdgeInsets.zero,
                               icon: Icon(Icons.attach_file_rounded,
-                                  size: 24, color: themeCtrl.muted),
+                                  size: 24, color: themeCtrl.text),
                               onPressed: _showAttachSheet,
                             ),
                           ),
@@ -16067,16 +16419,9 @@ class _ChatScreenState extends State<ChatScreen> {
           ),
         ],
     );
-    if (slineUseLiquidGlass) {
-      return SLineGlass(
-        radius: BorderRadius.zero,
-        tint: slineGlassBarTint(),
-        border: Border(
-          top: BorderSide(color: themeCtrl.line, width: 0.7),
-        ),
-        child: content,
-      );
-    }
+    // iPhone (iOS 26): поле ввода — плавающая стеклянная капсула с круглыми
+    // стеклянными кнопками, без полноширинной нижней панели.
+    if (slineUseLiquidGlass) return content;
     return Container(
       decoration: BoxDecoration(
         color: (themeCtrl.light ? Colors.white : const Color(0xFF17212B))
@@ -16324,6 +16669,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _buildMicCircleButton() {
     const activeColor = SLineColors.accentA;
+    final glassTint = themeCtrl.light
+        ? Colors.white.withValues(alpha: 0.52)
+        : const Color(0xFF2C2C2E).withValues(alpha: 0.56);
     final size = recording ? (recordingLocked ? 56.0 : 64.0) : 44.0;
     final dragOffset = recording && !recordingLocked
         ? Offset(
@@ -16385,7 +16733,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     ? Icons.radio_button_checked
                     : Icons.mic_none_rounded,
                 key: ValueKey(circleMode ? 'circle' : 'mic'),
-                color: activeColor,
+                color: slineUseLiquidGlass ? themeCtrl.text : activeColor,
                 size: 26,
               ),
             ),
@@ -16409,9 +16757,7 @@ class _ChatScreenState extends State<ChatScreen> {
           child: slineUseLiquidGlass && !recording
               ? SLineGlass(
                   radius: BorderRadius.circular(size / 2),
-                  tint: themeCtrl.light
-                      ? Colors.white.withValues(alpha: 0.30)
-                      : Colors.white.withValues(alpha: 0.08),
+                  tint: glassTint,
                   child: visual,
                 )
               : visual,
@@ -17610,38 +17956,51 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Widget _buildSelectionBar() {
     final count = _selectedMessagesInOrder().length;
+    final actions = Row(children: [
+      _msgSelAction(
+        Icons.reply_rounded,
+        'Ответить',
+        count == 1 ? _replyToSelectedMessage : null,
+      ),
+      _msgSelAction(
+        Icons.copy_rounded,
+        'Копировать',
+        count > 0 ? _copySelectedMessages : null,
+      ),
+      _msgSelAction(
+        Icons.delete_outline_rounded,
+        'Удалить',
+        count > 0 ? _deleteSelectedMessages : null,
+        danger: true,
+      ),
+    ]);
+    if (slineUseLiquidGlass) {
+      // iPhone (iOS 26): плавающая стеклянная капсула действий.
+      return SafeArea(
+        top: false,
+        minimum: const EdgeInsets.only(bottom: 8),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: SLineGlass(
+            radius: BorderRadius.circular(26),
+            tint: themeCtrl.light
+                ? Colors.white.withValues(alpha: 0.52)
+                : const Color(0xFF2C2C2E).withValues(alpha: 0.56),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(8, 2, 8, 2),
+              child: actions,
+            ),
+          ),
+        ),
+      );
+    }
     final content = SafeArea(
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
-        child: Row(children: [
-          _msgSelAction(
-            Icons.reply_rounded,
-            'Ответить',
-            count == 1 ? _replyToSelectedMessage : null,
-          ),
-          _msgSelAction(
-            Icons.copy_rounded,
-            'Копировать',
-            count > 0 ? _copySelectedMessages : null,
-          ),
-          _msgSelAction(
-            Icons.delete_outline_rounded,
-            'Удалить',
-            count > 0 ? _deleteSelectedMessages : null,
-            danger: true,
-          ),
-        ]),
+        child: actions,
       ),
     );
-    if (slineUseLiquidGlass) {
-      return SLineGlass(
-        radius: BorderRadius.zero,
-        tint: slineGlassBarTint(),
-        border: Border(top: BorderSide(color: themeCtrl.line, width: 0.7)),
-        child: content,
-      );
-    }
     return Container(
       decoration: BoxDecoration(
         color: (themeCtrl.light ? Colors.white : const Color(0xFF17212B))
@@ -20987,7 +21346,7 @@ class _CallsPageState extends State<CallsPage> {
                                   'Здесь появятся ваши недавние аудио- и видеозвонки',
                             )
                           : ListView(
-                              padding: const EdgeInsets.only(bottom: 110),
+                              padding: EdgeInsets.only(bottom: slineUseLiquidGlass ? 134 : 110),
                               children: [
                                 _TgSectionLabel('Недавние · ${items.length}'),
                                 _TgCard(
@@ -21682,7 +22041,7 @@ class _ContactsPageState extends State<ContactsPage> {
                   onAction: _openSearch,
                 )
               : ListView(
-                  padding: const EdgeInsets.only(bottom: 110),
+                  padding: EdgeInsets.only(bottom: slineUseLiquidGlass ? 134 : 110),
                   children: [
                     const _TgSectionLabel('Все контакты'),
                     _TgCard(
@@ -22209,7 +22568,8 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           Expanded(
             child: ListView(
-              padding: const EdgeInsets.only(top: 4, bottom: 120),
+              padding: EdgeInsets.only(
+                  top: 4, bottom: slineUseLiquidGlass ? 144 : 120),
               children: [
                 _SettingsGroup(children: [_profileRow(context, p, tablet)]),
                 const _SettingsCaption('Аккаунт'),
@@ -24729,7 +25089,8 @@ class _ChannelScreenState extends State<ChannelScreen> {
             backgroundColor: Colors.transparent,
             resizeToAvoidBottomInset: true,
             extendBodyBehindAppBar: true,
-            appBar: _buildAppBar(context),
+            // iPhone: плавающая стеклянная шапка канала (iOS 26) поверх body.
+            appBar: slineUseLiquidGlass ? null : _buildAppBar(context),
             body: Stack(children: [
               Positioned.fill(
                 child: Image.asset(
@@ -24761,7 +25122,8 @@ class _ChannelScreenState extends State<ChannelScreen> {
                     if (_showScrollDown)
                       Positioned(
                         right: 14,
-                        bottom: 84 + MediaQuery.of(context).padding.bottom,
+                        bottom: (slineUseLiquidGlass ? 78 : 84) +
+                            MediaQuery.of(context).padding.bottom,
                         child: slineUseLiquidGlass
                             ? SLineGlass(
                                 radius: BorderRadius.circular(22),
@@ -24826,6 +25188,8 @@ class _ChannelScreenState extends State<ChannelScreen> {
                   ]),
                 ),
               ]),
+              // iPhone (iOS 26): плавающая стеклянная шапка канала поверх body.
+              if (slineUseLiquidGlass) _buildIosChannelHeader(context),
             ]),
           ),
         ),
@@ -24929,8 +25293,117 @@ class _ChannelScreenState extends State<ChannelScreen> {
     );
   }
 
+  /// iPhone (iOS 26): плавающая шапка канала — круглая стеклянная кнопка «назад»,
+  /// стеклянная капсула с названием/статусом и круглая аватарка в стекле.
+  Widget _buildIosChannelHeader(BuildContext context) {
+    final slug = widget.slug.trim();
+    final status = slug.isNotEmpty && slug != 'channel' ? '@$slug' : 'канал';
+    final tint = themeCtrl.light
+        ? Colors.white.withValues(alpha: 0.52)
+        : const Color(0xFF2C2C2E).withValues(alpha: 0.56);
+    final titlePill = SLineGlass(
+      radius: BorderRadius.circular(23),
+      tint: tint,
+      child: SizedBox(
+        height: 46,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  widget.channelName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
+                    color: themeCtrl.text,
+                    height: 1.15,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  status,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.15,
+                    color: themeCtrl.muted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    return Positioned(
+      top: 0,
+      left: 0,
+      right: 0,
+      child: SafeArea(
+        bottom: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 0),
+          child: SizedBox(
+            height: 46,
+            child: Row(
+              children: [
+                if (!widget.embedded) ...[
+                  slineIosGlassCircleButton(
+                    icon: Icons.arrow_back_ios_new_rounded,
+                    size: 44,
+                    iconSize: 20,
+                    tint: tint,
+                    onTap: () => Navigator.of(context).maybePop(),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _openInfo,
+                    child: titlePill,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _openInfo,
+                  child: SLineGlass(
+                    radius: BorderRadius.circular(22),
+                    tint: tint,
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Padding(
+                        padding: const EdgeInsets.all(2),
+                        child: _Avatar(
+                          name: widget.channelName,
+                          color: SLineColors.accentB,
+                          url: widget.avatarUrl,
+                          size: 40,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildListBody() {
     final topInset = MediaQuery.of(context).padding.top;
+    // iPhone: плавающая стеклянная шапка (6 + 46 + запас), Android — прежний AppBar.
+    final topReserve = topInset + (slineUseLiquidGlass ? 56.0 : kToolbarHeight);
     if (!_msgsReady) {
       return const Center(
         child: SizedBox(
@@ -24942,7 +25415,7 @@ class _ChannelScreenState extends State<ChannelScreen> {
     }
     if (messages.isEmpty) {
       return Padding(
-        padding: EdgeInsets.only(top: topInset + kToolbarHeight),
+        padding: EdgeInsets.only(top: topReserve),
         child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -24975,9 +25448,10 @@ class _ChannelScreenState extends State<ChannelScreen> {
       controller: scrollCtrl,
       padding: EdgeInsets.fromLTRB(
         12,
-        8 + topInset + kToolbarHeight,
+        8 + topReserve,
         12,
-        94 + MediaQuery.of(context).padding.bottom,
+        (slineUseLiquidGlass ? 82 : 94) +
+            MediaQuery.of(context).padding.bottom,
       ),
       itemCount: messages.length,
       itemBuilder: (_, i) {
@@ -25651,16 +26125,9 @@ class _ChannelScreenState extends State<ChannelScreen> {
 
   Widget _bottomBarShell(Widget child) {
     final content = SafeArea(top: false, child: child);
-    if (slineUseLiquidGlass) {
-      return SLineGlass(
-        radius: BorderRadius.zero,
-        tint: slineGlassBarTint(),
-        border: Border(
-          top: BorderSide(color: themeCtrl.line, width: 0.7),
-        ),
-        child: content,
-      );
-    }
+    // iPhone (iOS 26): нижние элементы — плавающие стеклянные капсулы,
+    // поэтому полноширинная подложка не нужна.
+    if (slineUseLiquidGlass) return content;
     return Container(
       decoration: BoxDecoration(
         color: (themeCtrl.light ? Colors.white : const Color(0xFF17212B))
@@ -25707,7 +26174,8 @@ class _ChannelScreenState extends State<ChannelScreen> {
   Widget _buildComposerBar() {
     return _bottomBarShell(
       Padding(
-        padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+        padding: EdgeInsets.fromLTRB(
+            10, 6, slineUseLiquidGlass ? 10 : 8, slineUseLiquidGlass ? 8 : 6),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
@@ -25752,7 +26220,11 @@ class _ChannelScreenState extends State<ChannelScreen> {
                               strokeWidth: 2, color: Colors.white),
                         )
                       : Icon(Icons.send_rounded,
-                          color: has ? Colors.white : themeCtrl.muted,
+                          color: has
+                              ? Colors.white
+                              : (slineUseLiquidGlass
+                                  ? themeCtrl.text
+                                  : themeCtrl.muted),
                           size: 20),
                 );
                 final ink = InkWell(
@@ -25765,7 +26237,9 @@ class _ChannelScreenState extends State<ChannelScreen> {
                     radius: BorderRadius.circular(21),
                     tint: has
                         ? SLineColors.accentA.withValues(alpha: 0.88)
-                        : null,
+                        : (themeCtrl.light
+                            ? Colors.white.withValues(alpha: 0.52)
+                            : const Color(0xFF2C2C2E).withValues(alpha: 0.56)),
                     child: Material(
                       color: Colors.transparent,
                       shape: const CircleBorder(),
@@ -25833,6 +26307,9 @@ class _ChannelScreenState extends State<ChannelScreen> {
         child: slineUseLiquidGlass
             ? SLineGlass(
                 radius: BorderRadius.circular(23),
+                tint: themeCtrl.light
+                    ? Colors.white.withValues(alpha: 0.52)
+                    : const Color(0xFF2C2C2E).withValues(alpha: 0.56),
                 child: control,
               )
             : control,
