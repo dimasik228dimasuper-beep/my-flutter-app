@@ -17,6 +17,10 @@ import UserNotifications
     if let url = launchOptions?[UIApplication.LaunchOptionsKey.url] as? URL {
       pendingLink = url.absoluteString
     }
+    // APNs: делегируем системные уведомления FlutterAppDelegate и сразу
+    // регистрируем устройство для удалённых пушей (OneSignal + FCM).
+    UNUserNotificationCenter.current().delegate = self
+    application.registerForRemoteNotifications()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 

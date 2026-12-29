@@ -1908,10 +1908,12 @@ class SLineInAppNote {
 Future<void> initOneSignal() async {
   if (OneSignalConfig.appId.startsWith('YOUR_')) return;
   OneSignal.Debug.setLogLevel(OSLogLevel.warn);
-  OneSignal.initialize(OneSignalConfig.appId);
-  await OneSignal.Notifications.requestPermission(true);
+  await OneSignal.initialize(OneSignalConfig.appId);
 
-  // Пока приложение открыто — не показываем системный баннер, только in-app
+  // Слушатель должен быть зарегистрирован ДО запроса разрешения: иначе первый
+  // пуш, пришедший сразу после requestPermission, теряется и на переднем
+  // плане не показывается in-app баннер.
+  // Пока приложение открыто — не показываем системный баннер, только in-app.
   try {
     OneSignal.Notifications.addForegroundWillDisplayListener((event) {
       try {
@@ -1932,6 +1934,16 @@ Future<void> initOneSignal() async {
         // если в фоне — listener не вызывается, система сама покажет
       } catch (_) {}
     });
+  } catch (_) {}
+  try {
+    final granted = await OneSignal.Notifications.requestPermission(true);
+    // Если пользователь уже разрешил уведомления — убеждаемся, что подписка
+    // на пуши активна (после переустановки/сброса токена).
+    if (granted) {
+      try {
+        await OneSignal.User.pushSubscription.optIn();
+      } catch (_) {}
+    }
   } catch (_) {}
 }
 
@@ -2015,7 +2027,6 @@ Future<void> enqueuePushNotify({
 class NtfyListener {
   static http.Client? _client;
   static StreamSubscription<String>? _sub;
-  static void Function(String title, String body)? onMessage;
 
   static Future<void> start(String uid) async {
     await stop();
@@ -2040,7 +2051,6 @@ class NtfyListener {
           if (SLineAppLifecycle.isForeground) {
             SLineAppLifecycle.showInApp(title, body);
           }
-          onMessage?.call(title, body);
         } catch (_) {}
       }, onError: (_) {}, onDone: () {});
     } catch (_) {}
@@ -2127,9 +2137,36 @@ Future<void> main() async {
   ));
 }
 
-class SLineApp extends StatelessWidget {
+class SLineApp extends StatefulWidget {
   final String? initError;
   const SLineApp({super.key, this.initError});
+  @override
+  State<SLineApp> createState() => _SLineAppState();
+}
+
+class _SLineAppState extends State<SLineApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final st = WidgetsBinding.instance.lifecycleState;
+    SLineAppLifecycle.setForeground(
+        st == null || st == AppLifecycleState.resumed);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Глобальный трекер переднего плана: от него зависит показ in-app
+    // баннера пушей на любом экране, а не только внутри MainShell.
+    SLineAppLifecycle.setForeground(state == AppLifecycleState.resumed);
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -2318,9 +2355,11 @@ class SLineApp extends StatelessWidget {
             ),
             snackBarTheme: SnackBarThemeData(
               behavior: SnackBarBehavior.floating,
-              backgroundColor: light
-                  ? themeCtrl.panel
-                  : const Color(0xFF2B3A4A),
+              // Тёмная плашка в обеих темах: белый текст всегда читаем
+              // (раньше в светлой теме фон был белым — текст пропадал).
+              backgroundColor:
+                  light ? const Color(0xFF1F2937) : const Color(0xFF2B3A4A),
+              actionTextColor: const Color(0xFF93C5FD),
               contentTextStyle: const TextStyle(
                   color: Colors.white,
                   fontSize: 14,
@@ -2374,8 +2413,36 @@ class SLineApp extends StatelessWidget {
                   borderRadius: BorderRadius.circular(10)),
             ),
           ),
-          home: initError != null
-              ? _Err(initError!)
+          // Глобальный in-app баннер пушей: рисуется поверх ЛЮБОГО экрана,
+          // пока приложение открыто (главная, чат, настройки, экран входа).
+          builder: (context, child) {
+            return Stack(
+              children: [
+                child ?? const SizedBox.shrink(),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: SafeArea(
+                    bottom: false,
+                    child: ValueListenableBuilder<SLineInAppNote?>(
+                      valueListenable: SLineAppLifecycle.inAppNote,
+                      builder: (_, note, __) {
+                        if (note == null) return const SizedBox.shrink();
+                        return _SLineInAppBanner(
+                          key: ValueKey(note.id),
+                          note: note,
+                          onDismiss: () => SLineAppLifecycle.clearInApp(),
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
+          home: widget.initError != null
+              ? _Err(widget.initError!)
               : const AuthGate(),
         );
       },
@@ -2817,6 +2884,595 @@ Future<void> openSlineUsernameLink(
   toast('Канал или группа @$uname не найдены');
 }
 
+/// Экран активации аккаунта.
+///
+/// Пока аккаунт не подтверждён (email или номер через Telegram-бота),
+/// пользователь остаётся здесь и получает понятные шаги. Раньше он попадал
+/// в MainShell, где правила RTDB (`verified_users`) блокировали чтение людей,
+/// отправку сообщений, истории, стикеры и подарки — приложение выглядело
+/// «сломанным» без объяснения причины.
+class SLineActivationGate extends StatefulWidget {
+  final User user;
+  const SLineActivationGate({super.key, required this.user});
+  @override
+  State<SLineActivationGate> createState() => _SLineActivationGateState();
+}
+
+class _SLineActivationGateState extends State<SLineActivationGate>
+    with WidgetsBindingObserver {
+  static const Color _accent = Color(0xFF4C7CF3);
+
+  bool _checking = true;
+  bool _verified = false;
+  bool _ensureBusy = false;
+  bool _checkingNow = false;
+  bool _sendBusy = false;
+  bool _isEmailAccount = true;
+  bool _autoSendTried = false;
+  String _authEmail = '';
+  String? _phone;
+  String? _hint;
+  String? _info;
+  DateTime? _lastSentAt;
+  int _sentCount = 0;
+  StreamSubscription<DatabaseEvent>? _verSub;
+  StreamSubscription<DatabaseEvent>? _tgSub;
+  Timer? _poll;
+  Timer? _spinnerFallback;
+
+  static bool _truthy(Object? v) =>
+      v == true ||
+      v == 1 ||
+      v?.toString().toLowerCase() == 'true' ||
+      v?.toString() == '1';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final stored = FirebaseAuth.instance.currentUser?.email ?? widget.user.email;
+    _authEmail = (stored ?? '').trim();
+    _isEmailAccount = _authEmail.contains('@') && !isSyntheticPhoneEmail(_authEmail);
+    try {
+      _verSub = FirebaseDatabase.instance
+          .ref('verified_users/${widget.user.uid}')
+          .onValue
+          .listen((e) {
+        if (!mounted) return;
+        final ok = e.snapshot.exists && _truthy(e.snapshot.value);
+        if (_checking) {
+          setState(() => _checking = false);
+        }
+        if (ok) _onVerified();
+      }, onError: (_) {
+        if (!mounted) return;
+        if (_checking) {
+          setState(() {
+            _checking = false;
+            _hint =
+                'Нет связи с сервером. Проверьте интернет — экран обновится автоматически.';
+          });
+        }
+      });
+    } catch (_) {}
+    // Если RTDB молчит (нет сети) — не держим бесконечный спиннер.
+    _spinnerFallback = Timer(const Duration(seconds: 6), () {
+      if (mounted && _checking) setState(() => _checking = false);
+    });
+    _poll = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (!mounted || _verified) return;
+      if (SLineAppLifecycle.isForeground) {
+        _checkActivation(silent: true);
+      }
+    });
+    unawaited(_bootstrap());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _verSub?.cancel();
+    _tgSub?.cancel();
+    _poll?.cancel();
+    _spinnerFallback?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_verified) {
+      _checkActivation(silent: true);
+    }
+  }
+
+  Future<void> _bootstrap() async {
+    final uid = widget.user.uid;
+    try {
+      await ensureWebProfile(widget.user)
+          .timeout(const Duration(seconds: 12));
+    } catch (_) {}
+    var phoneFromDb = '';
+    try {
+      final ps = await FirebaseDatabase.instance
+          .ref('tables/profiles/$uid/phone')
+          .get()
+          .timeout(const Duration(seconds: 6));
+      phoneFromDb = (ps.value ?? '').toString();
+    } catch (_) {}
+    if (!mounted || _verified) return;
+    final current = FirebaseAuth.instance.currentUser;
+    final mail = (current?.email ?? widget.user.email ?? '').trim();
+    final emailAccount =
+        mail.contains('@') && !isSyntheticPhoneEmail(mail);
+    setState(() {
+      _phone = phoneFromDb;
+      _authEmail = mail;
+      _isEmailAccount = emailAccount;
+    });
+    if (!emailAccount) {
+      // Бот пишет привязку в telegram_links/$uid/linked. Слушаем RTDB:
+      // обычно workers.dev недоступен без VPN, а RTDB читается напрямую.
+      try {
+        _tgSub = FirebaseDatabase.instance
+            .ref('telegram_links/$uid')
+            .onValue
+            .listen((e) {
+          final linked = _truthy(e.snapshot.child('linked').value);
+          if (linked) unawaited(_checkActivation(silent: false));
+        }, onError: (_) {});
+      } catch (_) {}
+    }
+    // Сначала проверяем, не активирован ли аккаунт уже (emailVerified или
+    // привязка Telegram). Только если нет — шлём письмо автоматически.
+    await _checkActivation(silent: true);
+    if (!mounted || _verified || !emailAccount) return;
+    unawaited(_maybeAutoSendEmail());
+  }
+
+  Future<void> _maybeAutoSendEmail() async {
+    if (_autoSendTried || !_isEmailAccount) return;
+    _autoSendTried = true;
+    var recent = false;
+    try {
+      final s = await FirebaseDatabase.instance
+          .ref('sessions/${widget.user.uid}/email_verify_sent_at')
+          .get()
+          .timeout(const Duration(seconds: 6));
+      final ts = int.tryParse((s.value ?? '').toString()) ?? 0;
+      if (ts > 0) {
+        final dt = DateTime.fromMillisecondsSinceEpoch(ts);
+        _lastSentAt = dt;
+        if (DateTime.now().difference(dt).inSeconds < 60) {
+          recent = true;
+          _sentCount = 1;
+          if (mounted) {
+            setState(() => _info =
+                'Письмо уже отправлено. Проверьте «Входящие» и «Спам».');
+          }
+        }
+      }
+    } catch (_) {}
+    if (!recent) {
+      await _sendVerification(auto: true);
+    }
+  }
+
+  Future<void> _sendVerification({bool auto = false}) async {
+    if (_sendBusy || !_isEmailAccount) return;
+    final now = DateTime.now();
+    if (!auto && _lastSentAt != null) {
+      final wait = 45 - now.difference(_lastSentAt!).inSeconds;
+      if (wait > 0) {
+        setState(() => _hint = 'Повторно отправить письмо можно через $wait сек.');
+        return;
+      }
+    }
+    setState(() {
+      _sendBusy = true;
+      _hint = null;
+    });
+    final u = FirebaseAuth.instance.currentUser;
+    if (u == null || u.uid != widget.user.uid) {
+      if (mounted) {
+        setState(() {
+          _sendBusy = false;
+          _hint = 'Сессия не найдена. Выйдите и войдите в аккаунт заново.';
+        });
+      }
+      return;
+    }
+    try {
+      await u.sendEmailVerification().timeout(const Duration(seconds: 15));
+      _lastSentAt = DateTime.now();
+      _sentCount++;
+      try {
+        await FirebaseDatabase.instance
+            .ref('sessions/${widget.user.uid}/email_verify_sent_at')
+            .set(_lastSentAt!.millisecondsSinceEpoch)
+            .timeout(const Duration(seconds: 5));
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _info =
+              'Письмо со ссылкой отправлено на $_authEmail. Проверьте «Входящие» и «Спам».';
+        });
+      }
+    } on FirebaseAuthException catch (e) {
+      if (mounted) {
+        setState(() {
+          _hint = e.code == 'too-many-requests'
+              ? 'Слишком много попыток. Подождите пару минут и попробуйте снова.'
+              : 'Не удалось отправить письмо. Проверьте интернет и попробуйте ещё раз.';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() =>
+            _hint = 'Не удалось отправить письмо. Проверьте интернет и попробуйте ещё раз.');
+      }
+    } finally {
+      if (mounted) setState(() => _sendBusy = false);
+    }
+  }
+
+  Future<void> _checkActivation({bool silent = false}) async {
+    if (_ensureBusy || _verified) return;
+    _ensureBusy = true;
+    if (!silent && mounted) {
+      setState(() {
+        _checkingNow = true;
+        _hint = null;
+      });
+    }
+    try {
+      final ok = await ensureAccountActivated(widget.user.uid)
+          .timeout(const Duration(seconds: 15));
+      if (!mounted) return;
+      if (ok) {
+        _onVerified();
+        return;
+      }
+      if (!silent) {
+        setState(() {
+          _hint = _isEmailAccount
+              ? 'Email пока не подтверждён. Перейдите по ссылке из письма и нажмите «Я подтвердил» ещё раз.'
+              : 'Номер пока не привязан. Отправьте свой контакт боту @SLineCodesBot и нажмите «Проверить».';
+        });
+      }
+    } catch (_) {
+      if (!silent && mounted) {
+        setState(() => _hint = 'Не удалось проверить. Проверьте интернет и попробуйте ещё раз.');
+      }
+    } finally {
+      _ensureBusy = false;
+      if (mounted) {
+        if (_checking && !_verified) setState(() => _checking = false);
+        if (_checkingNow) setState(() => _checkingNow = false);
+      }
+    }
+  }
+
+  void _onVerified() {
+    if (_verified) return;
+    _verified = true;
+    _poll?.cancel();
+    _spinnerFallback?.cancel();
+    _verSub?.cancel();
+    _tgSub?.cancel();
+    if (mounted) {
+      setState(() {
+        _checking = false;
+        _checkingNow = false;
+      });
+    }
+  }
+
+  Future<void> _openTelegram() async {
+    try {
+      final ok = await launchUrl(
+        Uri.parse(slineTelegramBotLink(widget.user.uid)),
+        mode: LaunchMode.externalApplication,
+      );
+      if (!ok && mounted) {
+        setState(() =>
+            _hint = 'Не удалось открыть Telegram. Откройте бота @SLineCodesBot вручную.');
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() =>
+            _hint = 'Не удалось открыть Telegram. Откройте бота @SLineCodesBot вручную.');
+      }
+    }
+  }
+
+  Future<void> _copyUid() async {
+    try {
+      await Clipboard.setData(ClipboardData(text: widget.user.uid));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('ID аккаунта скопирован'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _logout() async {
+    try {
+      await FirebaseAuth.instance.signOut();
+    } catch (_) {}
+  }
+
+  Widget _textBlock(String text, {bool bold = false}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          color: bold ? themeCtrl.text : themeCtrl.muted,
+          fontSize: bold ? 15 : 13.5,
+          fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
+          height: 1.4,
+        ),
+      ),
+    );
+  }
+
+  Widget _note(String text, {required bool error}) {
+    final col = error ? SLineColors.danger : _accent;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: col.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: col.withValues(alpha: 0.25)),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: error ? SLineColors.danger : themeCtrl.text,
+          fontSize: 12.5,
+          height: 1.35,
+        ),
+      ),
+    );
+  }
+
+  Widget _outlineAction({
+    required VoidCallback? onPressed,
+    required Widget icon,
+    required String label,
+  }) {
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      style: OutlinedButton.styleFrom(
+        foregroundColor: _accent,
+        minimumSize: const Size(64, 48),
+        side: BorderSide(color: _accent.withValues(alpha: 0.45)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        textStyle: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+      ),
+      icon: icon,
+      label: Text(label),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_verified) {
+      return MainShell(
+        key: ValueKey('main_shell_${widget.user.uid}'),
+        user: FirebaseAuth.instance.currentUser ?? widget.user,
+      );
+    }
+    return AnimatedBuilder(
+      animation: themeCtrl,
+      builder: (context, _) {
+        if (_checking) {
+          return Scaffold(
+            backgroundColor: themeCtrl.bg,
+            body: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const CircularProgressIndicator(),
+                  const SizedBox(height: 14),
+                  Text(
+                    'Проверяем аккаунт…',
+                    style: TextStyle(color: themeCtrl.muted, fontSize: 13),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+        final phoneText =
+            (_phone ?? '').trim().isNotEmpty ? ' ${_phone!.trim()}' : '';
+        return Scaffold(
+          backgroundColor: themeCtrl.bg,
+          body: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 440),
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(20, 24, 20, 14),
+                    decoration: BoxDecoration(
+                      color: themeCtrl.panel,
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: themeCtrl.line),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 72,
+                            height: 72,
+                            decoration: BoxDecoration(
+                              color: _accent.withValues(
+                                  alpha: themeCtrl.light ? 0.12 : 0.22),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              _isEmailAccount
+                                  ? Icons.mark_email_read_outlined
+                                  : Icons.verified_user_outlined,
+                              color: _accent,
+                              size: 36,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          _isEmailAccount
+                              ? 'Подтвердите email'
+                              : 'Подтвердите номер в Telegram',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: themeCtrl.text,
+                            fontSize: 21,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        if (_isEmailAccount) ...[
+                          _textBlock(
+                              'Аккаунт создан, но ещё не активирован. Мы отправили письмо со ссылкой для подтверждения на:'),
+                          _textBlock(
+                            _authEmail.isEmpty ? 'ваш email' : _authEmail,
+                            bold: true,
+                          ),
+                          _textBlock(
+                              'Перейдите по ссылке из письма, затем вернитесь в приложение и нажмите «Я подтвердил». После подтверждения откроются чаты, поиск людей, истории, стикеры и подарки.'),
+                        ] else ...[
+                          _textBlock(
+                              'Аккаунт создан, но ещё не активирован. Чтобы подтвердить номер$phoneText и открыть чаты, поиск людей, истории, стикеры и подарки:'),
+                          _textBlock('1. Нажмите «Открыть Telegram» — откроется бот @SLineCodesBot.'),
+                          _textBlock('2. В боте нажмите «Отправить мой номер» (или отправьте свой контакт).'),
+                          _textBlock('3. Вернитесь в SLine — аккаунт активируется автоматически.'),
+                        ],
+                        const SizedBox(height: 4),
+                        if (_info != null) _note(_info!, error: false),
+                        if (_hint != null) _note(_hint!, error: true),
+                        const SizedBox(height: 6),
+                        if (_isEmailAccount) ...[
+                          FilledButton.icon(
+                            onPressed: _sendBusy ? null : () => _sendVerification(),
+                            icon: _sendBusy
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2, color: Colors.white),
+                                  )
+                                : const Icon(Icons.forward_to_inbox_rounded, size: 19),
+                            label: Text(
+                              _sendBusy
+                                  ? 'Отправляем…'
+                                  : (_sentCount == 0
+                                      ? 'Отправить письмо'
+                                      : 'Отправить письмо ещё раз'),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          _outlineAction(
+                            onPressed: _checkingNow ? null : () => _checkActivation(),
+                            icon: _checkingNow
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2, color: _accent),
+                                  )
+                                : const Icon(Icons.check_circle_outline_rounded,
+                                    size: 19),
+                            label: 'Я подтвердил',
+                          ),
+                        ] else ...[
+                          FilledButton.icon(
+                            onPressed: _openTelegram,
+                            icon: const Icon(Icons.send_rounded, size: 18),
+                            label: const Text('Открыть Telegram'),
+                          ),
+                          const SizedBox(height: 10),
+                          _outlineAction(
+                            onPressed: _checkingNow ? null : () => _checkActivation(),
+                            icon: _checkingNow
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2, color: _accent),
+                                  )
+                                : const Icon(Icons.refresh_rounded, size: 19),
+                            label: 'Проверить',
+                          ),
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+                            decoration: BoxDecoration(
+                              color: themeCtrl.input,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'ID аккаунта: ${widget.user.uid}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        color: themeCtrl.muted, fontSize: 11.5),
+                                  ),
+                                ),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  tooltip: 'Скопировать ID',
+                                  onPressed: _copyUid,
+                                  icon: Icon(Icons.copy_rounded,
+                                      size: 17, color: themeCtrl.muted),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 14),
+                        Divider(color: themeCtrl.line, height: 1),
+                        const SizedBox(height: 4),
+                        TextButton.icon(
+                          onPressed: _logout,
+                          style: TextButton.styleFrom(
+                              foregroundColor: themeCtrl.muted),
+                          icon: const Icon(Icons.logout_rounded, size: 18),
+                          label: const Text('Выйти из аккаунта'),
+                        ),
+                        Text(
+                          'Подтверждение нужно один раз — дальше вход в аккаунт будет обычным.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: themeCtrl.muted, fontSize: 11.5),
+                        ),
+                        const SizedBox(height: 6),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
   @override
@@ -2839,7 +3495,10 @@ class AuthGate extends StatelessWidget {
               valueListenable: SLineAuthLock.holdLogin,
               builder: (_, hold, __) {
                 if (hold) return const LoginScreen();
-                return MainShell(user: s.data!);
+                return SLineActivationGate(
+                  key: ValueKey('activation_${s.data!.uid}'),
+                  user: s.data!,
+                );
               },
             );
           }
@@ -2867,7 +3526,10 @@ class AuthGate extends StatelessWidget {
                         return SLineCodeGate(user: s.data!);
                       }
                       if (hold) return const LoginScreen();
-                      return MainShell(user: s.data!);
+                      return SLineActivationGate(
+                        key: ValueKey('activation_${s.data!.uid}'),
+                        user: s.data!,
+                      );
                     },
                   );
                 },
@@ -4534,15 +5196,34 @@ Future<Profile> ensureWebProfile(User user) async {
       email: user.email,
     );
   }
-  final username = (user.email?.split('@').first ?? user.uid.substring(0, 8))
+  var username = (user.email?.split('@').first ?? user.uid.substring(0, 8))
       .toLowerCase()
       .replaceAll(RegExp(r'[^a-z0-9_]'), '');
+  if (username.isEmpty) {
+    username = user.uid
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9_]'), '');
+  }
+  if (username.isEmpty) username = 'user';
+  if (username.startsWith('sline') ||
+      username.startsWith('support') ||
+      username.startsWith('admin') ||
+      username.startsWith('staff')) {
+    username = 'u$username';
+  }
+  final authMail = (user.email ?? '').trim();
+  final syntheticPhone = isSyntheticPhoneEmail(authMail) && authMail.contains('@')
+      ? authMail.split('@').first.replaceAll(RegExp(r'[^\d]'), '')
+      : '';
+  final displayName = (user.displayName ?? '').trim();
   final data = {
     'id': user.uid,
-    'email': user.email,
-    'first_name': user.displayName ?? 'User',
+    if (authMail.isNotEmpty) 'email': authMail,
+    'first_name': displayName.isEmpty ? 'User' : displayName,
     'last_name': '',
     'username': username,
+    if (syntheticPhone.length >= 10 && syntheticPhone.length <= 15)
+      'phone': '+$syntheticPhone',
     'color': '#4C7CF3',
     'avatar_url': user.photoURL,
     'bio': '',
@@ -4599,9 +5280,14 @@ Future<String?> resolveUserRealEmail(User user) async {
 bool isSyntheticPhoneEmail(String? email) {
   final e = (email ?? '').trim().toLowerCase();
   if (e.isEmpty) return true;
+  // Мобильная регистрация по номеру: @phone.signal-line.local
+  // Веб-регистрация по номеру: @phone.sline.local
+  // Оба варианта — синтетические, реальную почту по ним не подтвердить.
   return e.endsWith('@phone.signal-line.local') ||
       e.endsWith('@signal-line.local') ||
-      e.contains('phone.signal-line');
+      e.contains('phone.signal-line') ||
+      e.endsWith('@phone.sline.local') ||
+      e.contains('phone.sline.');
 }
 
 /// Нужна привязка реальной почты (рег. по номеру / нет email)
@@ -5124,8 +5810,8 @@ Future<bool> hasRecoveryCodes(String uid) async {
   return false;
 }
 
-Future<void> sendSLineSystemMessage(String toUid, String text) async {
-  if (toUid.isEmpty || text.trim().isEmpty) return;
+Future<bool> sendSLineSystemMessage(String toUid, String text) async {
+  if (toUid.isEmpty || text.trim().isEmpty) return false;
   final key = slineSystemChatKey(toUid);
   await ensureSLineSystemChat(toUid);
   final now = DateTime.now();
@@ -5180,6 +5866,7 @@ Future<void> sendSLineSystemMessage(String toUid, String text) async {
       await FirebaseDatabase.instance.ref('user_chat_index/$toUid/$key').set(true);
     } catch (_) {}
   }
+  return ok;
 }
 
 String formatSLineLoginCodeMessage(String code) {
@@ -5375,12 +6062,13 @@ class StoryItem {
 
 String permissionHelp(Object e) {
   final s = e.toString();
-  // Как на вебе: permission-denied не показываем пользователю
-  if (s.contains('permission-denied') ||
-      s.contains('Permission denied') ||
-      s.contains('PERMISSION_DENIED')) {
-    return '';
+  if (_isPermError(e)) {
+    // Понятный текст вместо пустой плашки: чаще всего ошибка прав значит,
+    // что аккаунт ещё не активирован (email/Telegram) или сессия устарела.
+    return 'Недостаточно прав для этого действия. Завершите подтверждение аккаунта или войдите заново.';
   }
+  const p = 'Exception: ';
+  if (s.startsWith(p)) return s.substring(p.length);
   return s;
 }
 
@@ -6016,9 +6704,19 @@ class _LoginScreenState extends State<LoginScreen>
       if (digitsRaw.length == 11 && digitsRaw.startsWith('7'))
         '8${digitsRaw.substring(1)}',
     };
-    return variants
-        .map((d) => '$d@phone.signal-line.local')
-        .toList();
+    // Старые мобильные аккаунты — @phone.signal-line.local,
+    // веб-регистрации — @phone.sline.local. Пробуем оба домена.
+    final out = <String>[];
+    for (final d in variants) {
+      for (final domain in const [
+        'phone.signal-line.local',
+        'phone.sline.local',
+      ]) {
+        final mail = '$d@$domain';
+        if (!out.contains(mail)) out.add(mail);
+      }
+    }
+    return out;
   }
 
   String? _resolveLoginEmail() {
@@ -6216,20 +6914,11 @@ class _LoginScreenState extends State<LoginScreen>
               label: label,
             );
           } catch (_) {}
-          try {
-            await ensureAccountActivated(u.uid);
-          } catch (_) {}
+          // Активацию, профиль и служебный чат выполнит SLineActivationGate
+          // (и MainShell после подтверждения) — здесь не блокируем переход.
           try {
             await slTouchUserSession(u.uid, announceLogin: false);
           } catch (_) {}
-          try {
-            await ensureWebProfile(u);
-          } catch (_) {}
-          if (!needCode) {
-            try {
-              await ensureSLineSystemChat(u.uid);
-            } catch (_) {}
-          }
         } catch (e) {
           SLineAuthLock.holdLogin.value = false;
           SLineAuthLock.pendingCode.value = false;
@@ -6301,105 +6990,6 @@ class _LoginScreenState extends State<LoginScreen>
             .createUserWithEmailAndPassword(email: loginEmail, password: pass);
         final newUser = FirebaseAuth.instance.currentUser;
         if (newUser != null) {
-          // Код на email при регистрации по почте
-          try {
-            String? realMail;
-            if (displayEmail.isNotEmpty &&
-                displayEmail.contains('@') &&
-                !isSyntheticPhoneEmail(displayEmail)) {
-              realMail = displayEmail;
-            } else if (loginEmail != null &&
-                loginEmail.contains('@') &&
-                !isSyntheticPhoneEmail(loginEmail)) {
-              realMail = loginEmail.trim().toLowerCase();
-            }
-            if (realMail != null && !SLineAuthLock.skipAuthConfirmations) {
-              final regCode = generateLoginCode();
-              try {
-                await FirebaseDatabase.instance
-                    .ref('email_bind_codes/${newUser.uid}')
-                    .set({
-                  'email': realMail,
-                  'code': regCode,
-                  'purpose': 'register',
-                  'expires': DateTime.now()
-                      .add(const Duration(minutes: 15))
-                      .millisecondsSinceEpoch,
-                });
-              } catch (_) {}
-              final mailErr = await slSendLoginEmailCode(realMail, regCode);
-              if (mounted) {
-                final entered = await showDialog<String>(
-                  context: context,
-                  barrierDismissible: false,
-                  builder: (ctx) {
-                    final c = TextEditingController();
-                    return AlertDialog(
-                      title: const Text('Код с email'),
-                      content: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            mailErr == null
-                                ? 'Мы отправили код на $realMail. Введите его для подтверждения.'
-                                : 'Не удалось отправить письмо ($mailErr). Если письмо не пришло — проверьте Resend / домен. Можно пропустить и сохранить резервные коды.',
-                          ),
-                          const SizedBox(height: 12),
-                          TextField(
-                            controller: c,
-                            keyboardType: TextInputType.number,
-                            decoration: const InputDecoration(
-                              labelText: 'Код из письма',
-                              border: OutlineInputBorder(),
-                            ),
-                          ),
-                        ],
-                      ),
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(ctx, ''),
-                          child: const Text('Пропустить'),
-                        ),
-                        FilledButton(
-                          onPressed: () => Navigator.pop(ctx, c.text.trim()),
-                          child: const Text('Подтвердить'),
-                        ),
-                      ],
-                    );
-                  },
-                );
-                if (entered != null && entered.isNotEmpty) {
-                  var ok = entered == regCode;
-                  if (!ok) {
-                    try {
-                      final s = await FirebaseDatabase.instance
-                          .ref('email_bind_codes/${newUser.uid}')
-                          .get();
-                      if (s.exists && s.value is Map) {
-                        final m = Map<String, dynamic>.from(s.value as Map);
-                        ok = (m['code'] ?? '').toString() == entered;
-                      }
-                    } catch (_) {}
-                  }
-                  if (!ok && mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                          content: Text('Неверный код email — продолжаем')),
-                    );
-                  } else if (ok) {
-                    try {
-                      await profilesRef().child(newUser.uid).update({
-                        'email': realMail,
-                        'email_bound': true,
-                        'email_verified_at':
-                            DateTime.now().millisecondsSinceEpoch,
-                      });
-                    } catch (_) {}
-                  }
-                }
-              }
-            }
-          } catch (_) {}
           // Резервные коды сохраняем в фоне и НЕ показываем блокирующий
           // диалог: после регистрации сразу открываем чаты.
           try {
@@ -6477,86 +7067,19 @@ class _LoginScreenState extends State<LoginScreen>
         }
         // Профиль создан.
         final uid = cred.user!.uid;
-        // Активация нового аккаунта (verified_users) — только по доверенному
-        // подтверждению: ссылка из письма Firebase или привязка Telegram (Worker).
-        var activated = false;
+        // Приветствие отправит MainShell один раз — уже после активации,
+        // когда RTDB-правила разрешают запись в user_chat_index и chat_msgs.
         try {
-          activated = await ensureAccountActivated(uid);
+          await FirebaseDatabase.instance.ref('sessions/$uid/needs_welcome').set({
+            'username': username,
+            'at': DateTime.now().millisecondsSinceEpoch,
+          });
         } catch (_) {}
-        final regEmail =
-            (FirebaseAuth.instance.currentUser?.email ?? '').trim();
-        final isEmailAccount = regEmail.isNotEmpty &&
-            regEmail.contains('@') &&
-            !isSyntheticPhoneEmail(regEmail);
-        final needEmailVerify = !activated && isEmailAccount;
-        // Telegram-подтверждение номера (не подтверждение входа) — нужно для
-        // телефонных аккаунтов: это доверенный сигнал активации.
-        final needTelegramConfirm =
-            !activated && canonPhone.isNotEmpty && !isEmailAccount;
-        if (needEmailVerify) {
-          try {
-            await FirebaseAuth.instance.currentUser
-                ?.sendEmailVerification()
-                .timeout(const Duration(seconds: 12));
-          } catch (_) {}
-          if (mounted) {
-            try {
-              final verified = await showDialog<bool>(
-                context: context,
-                barrierDismissible: false,
-                builder: (_) => SLineEmailVerifyDialog(
-                  uid: uid,
-                  email: regEmail,
-                ),
-              );
-              if (verified == true) activated = true;
-            } catch (_) {}
-          }
-        }
-        if (needTelegramConfirm && mounted) {
-          try {
-            final linked = await showDialog<bool>(
-              context: context,
-              barrierDismissible: false,
-              builder: (_) => SLineTelegramConfirmDialog(
-                uid: uid,
-                phone: '+$canonPhone',
-              ),
-            );
-            if (linked == true) {
-              try {
-                await ensureAccountActivated(uid);
-              } catch (_) {}
-              try {
-                await profilesRef().child(uid).update({
-                  'phone_verified': true,
-                  'telegram_linked': true,
-                  'registration_confirmed': true,
-                  'registration_confirmed_at':
-                      DateTime.now().millisecondsSinceEpoch,
-                });
-              } catch (_) {}
-              try {
-                await FirebaseDatabase.instance
-                    .ref('sessions/$uid/registration_confirmed')
-                    .set(true);
-              } catch (_) {}
-            }
-          } catch (_) {}
-        }
-        // Отпускаем LoginScreen → MainShell.
+        // Никаких блокирующих диалогов после регистрации: отпускаем LoginScreen,
+        // AuthGate откроет SLineActivationGate — он отправит письмо (или
+        // предложит Telegram-бота) и сам переведёт в чаты после активации.
         SLineAuthLock.pendingCode.value = false;
-        SLineAuthLock.holdLogin.value = false; // → MainShell
-        // Служебный чат SLine (после активации, чтобы запись прошла)
-        try {
-          await ensureSLineSystemChat(uid);
-          await sendSLineSystemMessage(
-            uid,
-            'Добро пожаловать в SLine, @$username!\n\n'
-            'Сюда будут приходить коды подтверждения и уведомления о входе с новых устройств. '
-            'Этот чат можно удалить в любой момент.',
-          );
-        } catch (_) {}
+        SLineAuthLock.holdLogin.value = false;
       }
     } on FirebaseAuthException catch (e) {
       final now = DateTime.now();
@@ -7846,7 +8369,8 @@ class _MainShellState extends State<MainShell>
       value: 1,
     );
     WidgetsBinding.instance.addObserver(this);
-    SLineAppLifecycle.setForeground(true);
+    final st = WidgetsBinding.instance.lifecycleState;
+    SLineAppLifecycle.setForeground(st == null || st == AppLifecycleState.resumed);
     SLineDeepLinks.pending.addListener(_consumePendingLink);
     _boot();
     WidgetsBinding.instance.addPostFrameCallback((_) => _consumePendingLink());
@@ -7879,6 +8403,7 @@ class _MainShellState extends State<MainShell>
   }
 
   int _authEpoch = 0;
+  bool _welcomeChecked = false;
 
   /// После возврата в приложение проверяем, не подтвердил ли пользователь
   /// email/Telegram — тогда активируем аккаунт и пересобираем вкладки.
@@ -7897,32 +8422,56 @@ class _MainShellState extends State<MainShell>
     } catch (_) {}
   }
 
+  /// Приветственное сообщение от SLine — один раз после активации аккаунта.
+  Future<void> _maybeSendWelcome() async {
+    if (_welcomeChecked) return;
+    _welcomeChecked = true;
+    final uid = widget.user.uid;
+    final ref = FirebaseDatabase.instance.ref('sessions/$uid/needs_welcome');
+    try {
+      final snap = await ref.get().timeout(const Duration(seconds: 6));
+      if (!snap.exists) return;
+      var uname = '';
+      final v = snap.value;
+      if (v is Map) uname = (v['username'] ?? '').toString();
+      final who = uname.isNotEmpty ? ' @$uname' : '';
+      final ok = await sendSLineSystemMessage(
+        uid,
+        'Добро пожаловать в SLine$who!\n\n'
+        'Сюда будут приходить коды подтверждения и уведомления о входе с новых устройств. '
+        'Этот чат можно удалить в любой момент.',
+      );
+      if (ok) {
+        try {
+          await ref.remove();
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
   Future<void> _boot() async {
     try {
+      var active = false;
       try {
-        await ensureAccountActivated(widget.user.uid)
+        active = await ensureAccountActivated(widget.user.uid)
             .timeout(const Duration(seconds: 12));
       } catch (_) {}
+      if (active) {
+        // Служебный чат SLine и приветствие — только когда аккаунт уже
+        // активирован (иначе RTDB-правила отклоняют запись).
+        try {
+          await ensureSLineSystemChat(widget.user.uid);
+        } catch (_) {}
+        unawaited(_maybeSendWelcome());
+      }
       final p = await ensureWebProfile(widget.user);
       if (mounted) setState(() => myProfile = p);
       try {
         await claimIncomingTransfers(widget.user.uid);
       } catch (_) {}
       try {
-        NtfyListener.onMessage = (title, body) {
-          if (!mounted) return;
-          if (SLineAppLifecycle.isForeground) {
-            SLineAppLifecycle.showInApp(title, body);
-            return;
-          }
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text('$title: $body'),
-              behavior: SnackBarBehavior.floating,
-              duration: const Duration(seconds: 4),
-            ),
-          );
-        };
+        // ntfy-слушатель сам показывает глобальный in-app баннер на переднем
+        // плане (дублирующий onMessage здесь больше не нужен).
         await setupPushNotifications(widget.user);
       } catch (_) {}
     } catch (e) {
@@ -8021,25 +8570,6 @@ class _MainShellState extends State<MainShell>
                   ),
                 ),
               ],
-            ),
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: SafeArea(
-                bottom: false,
-                child: ValueListenableBuilder<SLineInAppNote?>(
-                  valueListenable: SLineAppLifecycle.inAppNote,
-                  builder: (_, note, __) {
-                    if (note == null) return const SizedBox.shrink();
-                    return _SLineInAppBanner(
-                      key: ValueKey(note.id),
-                      note: note,
-                      onDismiss: () => SLineAppLifecycle.clearInApp(),
-                    );
-                  },
-                ),
-              ),
             ),
             // СТРОГО прибито к низу экрана (не к верху Stack).
             // Планшет: все вкладки двухпанельные, панель навигации живёт
