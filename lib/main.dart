@@ -1411,6 +1411,21 @@ class ThemeController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Новогодние обои включены по умолчанию (индекс 0).
+  bool get isNewYearWallpaper => wallpaperIndex == 0;
+
+  /// Актуальные обои чата: новогодние или классические (при выборе другого фона).
+  String get chatWallpaperAsset {
+    if (isNewYearWallpaper) {
+      return light
+          ? 'assets/wallpapers/new_year_light.jpg'
+          : 'assets/wallpapers/new_year_dark.jpg';
+    }
+    return light
+        ? 'assets/wallpapers/chat_doodle.jpg'
+        : 'assets/wallpapers/chat_doodle_dark.jpg';
+  }
+
   Color get bg => light ? SLineColors.lBg : SLineColors.dBg;
   Color get panel => light ? SLineColors.lPanel : SLineColors.dPanel;
   Color get hover => light ? SLineColors.lHover : SLineColors.dHover;
@@ -7201,6 +7216,7 @@ class _LoginScreenState extends State<LoginScreen>
               ]);
             },
           ),
+          const Positioned.fill(child: _SnowfallOverlay()),
           SafeArea(
             child: Center(
               child: SingleChildScrollView(
@@ -11385,7 +11401,7 @@ class _ChatsStoriesHeaderDelegate extends SliverPersistentHeaderDelegate {
                   Padding(
                     padding: const EdgeInsets.only(top: 1),
                     child: Text(
-                      '$itemsCount ${_tgChatsWord(itemsCount)}',
+                      '$itemsCount ${_tgChatsWord(itemsCount)} · ❄ С Новым годом!',
                       style: TextStyle(fontSize: 12.5, color: themeCtrl.muted),
                     ),
                   ),
@@ -16042,9 +16058,7 @@ class _ChatScreenState extends State<ChatScreen> {
       body: Stack(children: [
         Positioned.fill(
           child: Image.asset(
-            themeCtrl.light
-                ? 'assets/wallpapers/chat_doodle.jpg'
-                : 'assets/wallpapers/chat_doodle_dark.jpg',
+            themeCtrl.chatWallpaperAsset,
             fit: BoxFit.cover,
             alignment: Alignment.center,
             errorBuilder: (_, __, ___) => CustomPaint(
@@ -16061,8 +16075,15 @@ class _ChatScreenState extends State<ChatScreen> {
         // Лёгкое затемнение в тёмной теме, чтобы пузыри читались
         if (!themeCtrl.light)
           Positioned.fill(
-            child: Container(color: Colors.black.withValues(alpha: 0.35)),
+            child: Container(
+              color: Colors.black.withValues(
+                alpha: themeCtrl.isNewYearWallpaper ? 0.16 : 0.35,
+              ),
+            ),
           ),
+        // Новогодний снегопад поверх обоев, под сообщениями и панелями.
+        if (themeCtrl.isNewYearWallpaper)
+          const Positioned.fill(child: _SnowfallOverlay()),
         Column(children: [
         if (!widget.peer.isSaved &&
             !_isGroupOrChannel &&
@@ -24243,21 +24264,30 @@ class AppearancePage extends StatelessWidget {
                       width: 64,
                       height: 64,
                       decoration: BoxDecoration(
-                        color: ThemeController.wallpapers[i] ?? themeCtrl.bg,
-                        gradient: ThemeController.wallpaperGrads[i] == null
+                        color: i == 0
                             ? null
-                            : LinearGradient(
+                            : (ThemeController.wallpapers[i] ?? themeCtrl.bg),
+                        gradient: i == 0
+                            ? const LinearGradient(
                                 begin: Alignment.topLeft,
                                 end: Alignment.bottomRight,
-                                colors: ThemeController.wallpaperGrads[i]!,
-                              ),
+                                colors: [Color(0xFF2F5F9E), Color(0xFFB9D8FA)],
+                              )
+                            : ThemeController.wallpaperGrads[i] == null
+                                ? null
+                                : LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: ThemeController.wallpaperGrads[i]!,
+                                  ),
                         borderRadius: BorderRadius.circular(10),
                         border: themeCtrl.wallpaperIndex == i
                             ? Border.all(color: SLineColors.accentA, width: 3)
                             : Border.all(color: themeCtrl.line),
                       ),
                       child: i == 0
-                          ? Icon(Icons.block, color: themeCtrl.muted)
+                          ? const Icon(Icons.ac_unit_rounded,
+                              color: Colors.white, size: 28)
                           : null,
                     ),
                   ),
@@ -25624,9 +25654,7 @@ class _ChannelScreenState extends State<ChannelScreen> {
             body: Stack(children: [
               Positioned.fill(
                 child: Image.asset(
-                  themeCtrl.light
-                      ? 'assets/wallpapers/chat_doodle.jpg'
-                      : 'assets/wallpapers/chat_doodle_dark.jpg',
+                  themeCtrl.chatWallpaperAsset,
                   fit: BoxFit.cover,
                   alignment: Alignment.center,
                   errorBuilder: (_, __, ___) => CustomPaint(
@@ -25642,9 +25670,14 @@ class _ChannelScreenState extends State<ChannelScreen> {
               ),
               if (!themeCtrl.light)
                 Positioned.fill(
-                  child:
-                      Container(color: Colors.black.withValues(alpha: 0.35)),
+                  child: Container(
+                    color: Colors.black.withValues(
+                      alpha: themeCtrl.isNewYearWallpaper ? 0.16 : 0.35,
+                    ),
+                  ),
                 ),
+              if (themeCtrl.isNewYearWallpaper)
+                const Positioned.fill(child: _SnowfallOverlay()),
               Column(children: [
                 Expanded(
                   child: Stack(children: [
@@ -28112,6 +28145,165 @@ class _ChatDoodlePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _ChatDoodlePainter old) =>
       old.base != base || old.light != light;
+}
+
+/// Одна снежинка новогоднего снегопада.
+class _Snowflake {
+  final double x;
+  final double phase;
+  final double speed;
+  final double radius;
+  final double drift;
+  final double swayFreq;
+  final double swayPhase;
+  final double opacity;
+  final double spin;
+  final bool isFlake;
+  const _Snowflake({
+    required this.x,
+    required this.phase,
+    required this.speed,
+    required this.radius,
+    required this.drift,
+    required this.swayFreq,
+    required this.swayPhase,
+    required this.opacity,
+    required this.spin,
+    required this.isFlake,
+  });
+}
+
+/// Анимированный снегопад поверх новогодних обоев (не перехватывает нажатия).
+class _SnowfallOverlay extends StatefulWidget {
+  const _SnowfallOverlay();
+
+  @override
+  State<_SnowfallOverlay> createState() => _SnowfallOverlayState();
+}
+
+class _SnowfallOverlayState extends State<_SnowfallOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final List<_Snowflake> _flakes;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 24),
+    )..repeat();
+    final rnd = math.Random(2027);
+    _flakes = List<_Snowflake>.generate(34, (_) {
+      final isFlake = rnd.nextDouble() < 0.42;
+      return _Snowflake(
+        x: rnd.nextDouble(),
+        phase: rnd.nextDouble(),
+        speed: 0.55 + rnd.nextDouble() * 0.85,
+        radius: isFlake
+            ? 4.5 + rnd.nextDouble() * 4.5
+            : 1.3 + rnd.nextDouble() * 2.4,
+        drift: 8 + rnd.nextDouble() * 26,
+        swayFreq: 0.6 + rnd.nextDouble() * 1.3,
+        swayPhase: rnd.nextDouble() * math.pi * 2,
+        opacity: 0.45 + rnd.nextDouble() * 0.45,
+        spin: (rnd.nextDouble() - 0.5) * 1.4,
+        isFlake: isFlake,
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: RepaintBoundary(
+        child: CustomPaint(
+          painter: _SnowfallPainter(_flakes, _controller),
+          child: const SizedBox.expand(),
+        ),
+      ),
+    );
+  }
+}
+
+class _SnowfallPainter extends CustomPainter {
+  final List<_Snowflake> flakes;
+  final Animation<double> animation;
+  final Paint _fill = Paint()..style = PaintingStyle.fill;
+  final Paint _stroke = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
+
+  _SnowfallPainter(this.flakes, this.animation) : super(repaint: animation);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final t = animation.value;
+    for (final f in flakes) {
+      final prog = (f.phase + t * f.speed) % 1.0;
+      final y = -36 + prog * (size.height + 72);
+      final sway =
+          math.sin(t * math.pi * 2 * f.swayFreq + f.swayPhase) * f.drift;
+      final x = f.x * size.width + sway;
+      final fade =
+          math.sin(prog * math.pi).clamp(0.0, 1.0).toDouble();
+      final a = (f.opacity * (0.45 + 0.55 * fade))
+          .clamp(0.0, 1.0)
+          .toDouble();
+      if (a <= 0.01) continue;
+      final shadow = Color(0xFF2B5C94).withValues(alpha: a * 0.38);
+      final white = Colors.white.withValues(alpha: a);
+
+      if (!f.isFlake) {
+        _fill.color = shadow;
+        canvas.drawCircle(Offset(x, y + 1.2), f.radius, _fill);
+        _fill.color = white;
+        canvas.drawCircle(Offset(x, y), f.radius, _fill);
+        continue;
+      }
+
+      final rot = f.spin + t * math.pi * 2 * f.spin;
+      final arm = f.radius;
+      final branch = arm * 0.34;
+      final w = math.max(1.1, arm * 0.15);
+      for (final pass in [0, 1]) {
+        _stroke
+          ..strokeWidth = w
+          ..color = pass == 0 ? shadow : white;
+        final dy = pass == 0 ? 1.2 : 0.0;
+        for (var i = 0; i < 6; i++) {
+          final ang = rot + i * math.pi / 3;
+          final ca = math.cos(ang);
+          final sa = math.sin(ang);
+          final ox = x;
+          final oy = y + dy;
+          final ex = ox + ca * arm;
+          final ey = oy + sa * arm;
+          canvas.drawLine(Offset(ox, oy), Offset(ex, ey), _stroke);
+          final bx = ox + ca * arm * 0.62;
+          final by = oy + sa * arm * 0.62;
+          for (final sgn in [-1.0, 1.0]) {
+            final ba = ang + sgn * 0.95;
+            canvas.drawLine(
+              Offset(bx, by),
+              Offset(bx + math.cos(ba) * branch, by + math.sin(ba) * branch),
+              _stroke,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _SnowfallPainter oldDelegate) => false;
 }
 
 
