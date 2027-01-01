@@ -1920,10 +1920,142 @@ class SLineInAppNote {
   });
 }
 
+/// Переход по клику на пуш: храним chat_key до появления MainShell
+/// (холодный старт) и открываем чат, когда оболочка уже готова.
+class SLinePushIntents {
+  static final ValueNotifier<String?> pendingChatKey = ValueNotifier<String?>(null);
+
+  static void handleClick(OSNotificationClickEvent event) {
+    try {
+      final data = event.notification.additionalData;
+      if (data == null) return;
+      var key = '';
+      for (final k in const ['chat_key', 'chatKey', 'chat']) {
+        final v = data[k];
+        if (v != null) {
+          key = v.toString().trim();
+          if (key.isNotEmpty) break;
+        }
+      }
+      if (key.isEmpty) return;
+      if (pendingChatKey.value == key) pendingChatKey.value = null;
+      pendingChatKey.value = key;
+    } catch (_) {}
+  }
+}
+
+/// Синхронизация OneSignal-подписки в RTDB. После OneSignal.login SDK
+/// заполняет pushSubscription.id/token асинхронно, поэтому ждём реальные
+/// значения и дополнительно слушаем observers (в т.ч. после смены токена).
+class SLinePushSync {
+  static String? _uid;
+  static bool _pushObs = false;
+  static bool _userObs = false;
+  static String _onesignalUserId = '';
+
+  static void ensureObservers() {
+    if (!_pushObs) {
+      _pushObs = true;
+      try {
+        OneSignal.User.pushSubscription.addObserver(_onPushChange);
+      } catch (_) {
+        _pushObs = false;
+      }
+    }
+    if (!_userObs) {
+      _userObs = true;
+      try {
+        OneSignal.User.addObserver(_onUserChange);
+      } catch (_) {
+        _userObs = false;
+      }
+    }
+  }
+
+  static void _onPushChange(OSPushSubscriptionChangedState s) {
+    final uid = _uid;
+    if (uid == null) return;
+    unawaited(_sync(uid));
+  }
+
+  static void _onUserChange(OSUserChangedState s) {
+    final uid = _uid;
+    if (uid == null) return;
+    final oid = s.current.onesignalId ?? '';
+    if (oid.isNotEmpty) _onesignalUserId = oid;
+    unawaited(_sync(uid));
+  }
+
+  static Future<void> login(String uid) async {
+    _uid = uid;
+    _onesignalUserId = '';
+    ensureObservers();
+    await OneSignal.login(uid);
+    final deadline = DateTime.now().add(const Duration(seconds: 8));
+    while (DateTime.now().isBefore(deadline)) {
+      final id = OneSignal.User.pushSubscription.id ?? '';
+      final token = OneSignal.User.pushSubscription.token ?? '';
+      if (id.isNotEmpty && token.isNotEmpty) break;
+      await Future.delayed(const Duration(milliseconds: 250));
+    }
+    await _sync(uid);
+  }
+
+  static Future<void> _sync(String uid) async {
+    if (_uid != uid) return;
+    final current = FirebaseAuth.instance.currentUser;
+    if (current == null || current.uid != uid) return;
+    final subId = OneSignal.User.pushSubscription.id ?? '';
+    final token = OneSignal.User.pushSubscription.token ?? '';
+    final data = {
+      'provider': 'onesignal',
+      'onesignal_id': subId,
+      'onesignal_user_id': _onesignalUserId,
+      'external_id': uid,
+      'user_id': uid,
+      'token': token,
+      'platform': Platform.isIOS ? 'ios' : 'android',
+      'updated_at': DateTime.now().toUtc().toIso8601String(),
+      'updated_at_ms': DateTime.now().millisecondsSinceEpoch,
+    };
+    try {
+      await FirebaseDatabase.instance.ref('fcm_tokens/$uid').set(data);
+    } catch (_) {}
+    try {
+      await FirebaseDatabase.instance
+          .ref('tables/push_subscriptions/$uid')
+          .set({...data, 'id': uid});
+    } catch (_) {}
+  }
+
+  static void resetLocal() {
+    _uid = null;
+    _onesignalUserId = '';
+  }
+}
+
+/// Полная очистка пуш-состояния при выходе/смене аккаунта.
+Future<void> slinePushLogout() async {
+  SLinePushSync.resetLocal();
+  try {
+    await NtfyListener.stop();
+  } catch (_) {}
+  if (OneSignalConfig.appId.startsWith('YOUR_')) return;
+  try {
+    await OneSignal.logout();
+  } catch (_) {}
+}
+
 Future<void> initOneSignal() async {
   if (OneSignalConfig.appId.startsWith('YOUR_')) return;
   OneSignal.Debug.setLogLevel(OSLogLevel.warn);
   await OneSignal.initialize(OneSignalConfig.appId);
+  SLinePushSync.ensureObservers();
+  // Клик по пушу (в т.ч. холодный старт): SDK придерживает клики до
+  // регистрации слушателя, поэтому регистрируем максимально рано.
+  try {
+    OneSignal.Notifications.addClickListener(SLinePushIntents.handleClick);
+  } catch (_) {}
 
   // Слушатель должен быть зарегистрирован ДО запроса разрешения: иначе первый
   // пуш, пришедший сразу после requestPermission, теряется и на переднем
@@ -1965,35 +2097,21 @@ Future<void> initOneSignal() async {
 Future<void> oneSignalLogin(User user) async {
   if (OneSignalConfig.appId.startsWith('YOUR_')) return;
   try {
-    await OneSignal.login(user.uid);
-    final subId = OneSignal.User.pushSubscription.id;
-    final data = {
-      'provider': 'onesignal',
-      'onesignal_id': subId,
-      'external_id': user.uid,
-      'user_id': user.uid,
-      'platform': Platform.isIOS ? 'ios' : 'android',
-      'updated_at': DateTime.now().toIso8601String(),
-    };
-    try {
-      await FirebaseDatabase.instance.ref('fcm_tokens/${user.uid}').set(data);
-    } catch (_) {}
-    try {
-      await FirebaseDatabase.instance
-          .ref('tables/push_subscriptions/${user.uid}')
-          .set({...data, 'id': user.uid});
-    } catch (_) {}
+    await SLinePushSync.login(user.uid);
   } catch (_) {}
 }
 
 /// Пуш: OneSignal (основной) + ntfy fallback.
+/// Для групп/каналов toUid пустой, а chat_key задан — участников резолвит Worker.
 Future<void> enqueuePushNotify({
-  required String toUid,
+  String toUid = '',
   required String title,
   required String body,
   String? chatKey,
 }) async {
-  if (toUid.isEmpty) return;
+  final peer = toUid.trim();
+  final key = (chatKey ?? '').trim();
+  if (peer.isEmpty && key.isEmpty) return;
 
   // 1) OneSignal через Cloudflare Worker (REST key НЕ в клиенте)
   if (!OneSignalConfig.appId.startsWith('YOUR_')) {
@@ -2009,10 +2127,10 @@ Future<void> enqueuePushNotify({
                 'Authorization': 'Bearer $idToken',
               },
               body: jsonEncode({
-                'to_uid': toUid,
+                'to_uid': peer,
                 'title': title,
                 'body': body,
-                'chat_key': chatKey ?? '',
+                'chat_key': key,
               }),
             )
             .timeout(const Duration(seconds: 5));
@@ -2023,10 +2141,11 @@ Future<void> enqueuePushNotify({
     } catch (_) {}
   }
 
-  // 2) ntfy fallback
+  // 2) ntfy fallback — только для личных чатов (нужен конкретный uid)
+  if (peer.isEmpty) return;
   try {
     await http.post(
-      Uri.parse('https://ntfy.sh/sline-$toUid'),
+      Uri.parse('https://ntfy.sh/sline-$peer'),
       headers: {
         'Title': 'SLine',
         'Priority': 'high',
@@ -2701,6 +2820,9 @@ class SLineAccounts {
       SLineAuthLock.holdLogin.value = true;
       SLineAuthLock.pendingCode.value = false;
       try {
+        await slinePushLogout();
+      } catch (_) {}
+      try {
         await FirebaseAuth.instance.signOut();
       } catch (_) {}
       await FirebaseAuth.instance.signInWithEmailAndPassword(
@@ -3215,6 +3337,9 @@ class _SLineActivationGateState extends State<SLineActivationGate>
   }
 
   Future<void> _logout() async {
+    try {
+      await slinePushLogout();
+    } catch (_) {}
     try {
       await FirebaseAuth.instance.signOut();
     } catch (_) {}
@@ -3925,6 +4050,9 @@ class _SLineCodeGateState extends State<SLineCodeGate> {
       SLineAuthLock.pendingCode.value = false;
     }
     try {
+      await slinePushLogout();
+    } catch (_) {}
+    try {
       await FirebaseAuth.instance.signOut();
     } catch (_) {}
   }
@@ -4362,16 +4490,31 @@ class ChatMessage {
 
   factory ChatMessage.fromMap(String id, Map data) {
     int at = 0;
-    final raw = data['created_at'] ?? data['created_at_ms'];
-    if (raw is int) {
-      at = raw > 1000000000000 ? raw : raw * 1000;
-    } else if (raw != null) {
-      final p = int.tryParse(raw.toString());
-      if (p != null) {
-        at = p > 1000000000000 ? p : p * 1000;
-      } else {
-        at = DateTime.tryParse(raw.toString())?.millisecondsSinceEpoch ?? 0;
+    int parseTs(dynamic raw) {
+      if (raw == null) return 0;
+      if (raw is num) {
+        final n = raw.toInt();
+        if (n <= 0) return 0;
+        return n > 1000000000000 ? n : n * 1000;
       }
+      final s = raw.toString().trim();
+      if (s.isEmpty) return 0;
+      final p = int.tryParse(s);
+      if (p != null) {
+        if (p <= 0) return 0;
+        return p > 1000000000000 ? p : p * 1000;
+      }
+      final dt = DateTime.tryParse(s);
+      return dt?.millisecondsSinceEpoch ?? 0;
+    }
+
+    // created_at_ms — канонический epoch, не зависит от часового пояса
+    // отправителя. created_at (ISO) — только фолбэк для старых сообщений:
+    // мобильные клиенты раньше писали наивное локальное время без смещения,
+    // и приоритет ISO сдвигал сообщения между часовыми поясами.
+    for (final key in const ['created_at_ms', 'created_at', 'createdAt']) {
+      at = parseTs(data[key]);
+      if (at > 0) break;
     }
     // web reply format: content starts with ↪ #id|preview\n
     // text (web) приоритетнее content (старый мобильный), но старые мобильные
@@ -5211,20 +5354,68 @@ Future<Profile> ensureWebProfile(User user) async {
       email: user.email,
     );
   }
-  var username = (user.email?.split('@').first ?? user.uid.substring(0, 8))
+  var base = (user.email?.split('@').first ?? user.uid.substring(0, 8))
       .toLowerCase()
       .replaceAll(RegExp(r'[^a-z0-9_]'), '');
-  if (username.isEmpty) {
-    username = user.uid
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9_]'), '');
+  if (base.isEmpty) {
+    base = user.uid.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '');
   }
-  if (username.isEmpty) username = 'user';
-  if (username.startsWith('sline') ||
-      username.startsWith('support') ||
-      username.startsWith('admin') ||
-      username.startsWith('staff')) {
-    username = 'u$username';
+  if (base.isEmpty) base = 'user';
+  if (base.length < 3) base = 'u$base';
+  if (isReservedSlineUsername(base)) base = 'u$base';
+  if (base.length > 32) base = base.substring(0, 32);
+  final uidTailRaw = user.uid.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+  final uidTail = uidTailRaw.length <= 12
+      ? uidTailRaw
+      : uidTailRaw.substring(uidTailRaw.length - 12);
+  final candidates = <String>[
+    base,
+    'u$uidTail',
+    '${base}_${uidTail.length > 6 ? uidTail.substring(0, 6) : uidTail}',
+  ];
+  var username = '';
+  var claimed = false;
+  Future<bool> claimCandidate(String raw) async {
+    final c = raw.length > 32 ? raw.substring(0, 32) : raw;
+    if (c.length < 3 || isReservedSlineUsername(c)) return false;
+    if (!await claimUsername(user.uid, c)) return false;
+    username = c;
+    claimed = true;
+    return true;
+  }
+
+  for (final raw in candidates) {
+    if (await claimCandidate(raw)) break;
+  }
+  final shortTail = uidTail.length > 8 ? uidTail.substring(0, 8) : uidTail;
+  if (!claimed) {
+    for (var i = 0; i < 25; i++) {
+      if (await claimCandidate('u$shortTail${i == 0 ? '' : i}')) break;
+    }
+  }
+  if (!claimed) {
+    // Случайные fallback-имена: даже если все осмысленные варианты заняты
+    // (или совпали с legacy-дублями), аккаунт получит свободный username.
+    final rnd = math.Random();
+    for (var i = 0; i < 24 && !claimed; i++) {
+      final suffix = List.generate(
+          10, (_) => rnd.nextInt(36).toRadixString(36)).join();
+      await claimCandidate('u$suffix');
+    }
+  }
+  if (!claimed) {
+    // Профиль мог быть создан параллельным вызовом (AuthGate + MainShell).
+    try {
+      final snap = await ref.get().timeout(const Duration(seconds: 6));
+      if (snap.exists && snap.value is Map) {
+        try {
+          await SCoin.ensureStarter(user.uid);
+        } catch (_) {}
+        return Profile.fromMap(
+            user.uid, Map<String, dynamic>.from(snap.value as Map));
+      }
+    } catch (_) {}
+    if (username.isEmpty) username = base;
   }
   final authMail = (user.email ?? '').trim();
   final syntheticPhone = isSyntheticPhoneEmail(authMail) && authMail.contains('@')
@@ -5249,9 +5440,24 @@ Future<Profile> ensureWebProfile(User user) async {
     'slcoin_updated': DateTime.now().millisecondsSinceEpoch,
     'created_at': DateTime.now().toIso8601String(),
   };
-  try {
-    await ref.set(data).timeout(const Duration(seconds: 8));
-  } catch (_) {}
+  // Пишем профиль всегда, когда username получен (даже если claim не
+  // подтвердился — например, индекс уже указывал на этот uid). При ошибке
+  // одной повторной попытки освобождаем занятый нами username, чтобы не
+  // оставлять «мёртвый» ключ; auth-аккаунт не удаляем.
+  var saved = false;
+  for (var attempt = 0; attempt < 2 && !saved; attempt++) {
+    try {
+      await ref.set(data).timeout(const Duration(seconds: 8));
+      saved = true;
+    } catch (_) {
+      if (attempt == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+    }
+  }
+  if (!saved && claimed) {
+    await releaseUsername(user.uid, username);
+  }
   return Profile.fromMap(user.uid, data);
 }
 
@@ -5921,10 +6127,63 @@ Future<Profile?> loadProfile(String uid) async {
   return null;
 }
 
-/// true, если username уже занят (profiles)
+bool isReservedSlineUsername(String raw) {
+  final u = raw.trim().toLowerCase();
+  return u.startsWith('sline') ||
+      u.startsWith('support') ||
+      u.startsWith('admin') ||
+      u.startsWith('staff');
+}
+
+String normalizeSlineUsername(String raw) =>
+    raw.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '');
+
+/// Атомарно занимает глобальный `username_index/<uname> = uid`.
+/// Транзакция: свободный ключ или уже наш — успех; чужой — abort.
+Future<bool> claimUsername(String uid, String username) async {
+  final u = normalizeSlineUsername(username);
+  if (!RegExp(r'^[a-z0-9_]{3,32}$').hasMatch(u)) return false;
+  if (isReservedSlineUsername(u)) return false;
+  try {
+    final ref = FirebaseDatabase.instance.ref('username_index/$u');
+    final tx = await ref.runTransaction((cur) {
+      if (cur == null) return Transaction.success(uid);
+      if (cur.toString() == uid) return Transaction.success(uid);
+      return Transaction.abort();
+    }).timeout(const Duration(seconds: 10));
+    return tx.committed && tx.snapshot.value?.toString() == uid;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Освобождает `username_index/<uname>`, только если он всё ещё принадлежит uid.
+Future<void> releaseUsername(String uid, String username) async {
+  final u = normalizeSlineUsername(username);
+  if (u.isEmpty) return;
+  try {
+    final ref = FirebaseDatabase.instance.ref('username_index/$u');
+    final snap = await ref.get().timeout(const Duration(seconds: 6));
+    if (snap.exists && snap.value?.toString() == uid) {
+      await ref.remove().timeout(const Duration(seconds: 6));
+    }
+  } catch (_) {}
+}
+
+/// true, если username уже занят (глобальный индекс + profiles)
 Future<bool> isUsernameTaken(String username, {String? excludeUid}) async {
   final u = username.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '');
   if (u.isEmpty) return false;
+  try {
+    final idx = await FirebaseDatabase.instance
+        .ref('username_index/$u')
+        .get()
+        .timeout(const Duration(seconds: 6));
+    if (idx.exists && idx.value != null) {
+      final owner = idx.value.toString();
+      if (excludeUid == null || owner != excludeUid) return true;
+    }
+  } catch (_) {}
   try {
     final snap = await profilesRef()
         .orderByChild('username')
@@ -6984,8 +7243,12 @@ class _LoginScreenState extends State<LoginScreen>
           setState(() => error = 'Как вас зовут?');
           return;
         }
-        if (username.length < 3) {
-          setState(() => error = 'Username от 3 символов (a-z, 0-9, _)');
+        if (username.length < 3 || username.length > 32) {
+          setState(() => error = 'Username от 3 до 32 символов (a-z, 0-9, _)');
+          return;
+        }
+        if (isReservedSlineUsername(username)) {
+          setState(() => error = 'Этот username зарезервирован. Выберите другой.');
           return;
         }
         if (loginEmail == null || loginEmail.isEmpty) {
@@ -7003,6 +7266,29 @@ class _LoginScreenState extends State<LoginScreen>
         // Тот же synthetic email, что на вебе: N@phone.signal-line.local
         final cred = await FirebaseAuth.instance
             .createUserWithEmailAndPassword(email: loginEmail, password: pass);
+        // Атомарно занимаем username_index до записи профиля: гонка двух
+        // регистраций не позволит создать двух владельцев одного @username.
+        final claimedUname = await claimUsername(cred.user!.uid, username);
+        if (!claimedUname) {
+          keepLoginOpen = true;
+          try {
+            await cred.user!.delete().timeout(const Duration(seconds: 8));
+          } catch (_) {
+            try {
+              await slinePushLogout();
+            } catch (_) {}
+            try {
+              await FirebaseAuth.instance
+                  .signOut()
+                  .timeout(const Duration(seconds: 8));
+            } catch (_) {}
+          }
+          if (mounted) {
+            setState(() =>
+                error = 'Username @$username уже занят. Выберите другой.');
+          }
+          return;
+        }
         final newUser = FirebaseAuth.instance.currentUser;
         if (newUser != null) {
           // Резервные коды сохраняем в фоне и НЕ показываем блокирующий
@@ -7056,16 +7342,19 @@ class _LoginScreenState extends State<LoginScreen>
           });
         } catch (e) {
           // Профиль не записался — не оставляем «полуаккаунт» и не
-          // открываем чаты: удаляем только что созданный auth-аккаунт
-          // (или хотя бы выходим), чтобы регистрацию можно было
-          // повторить и увидеть причину.
+          // открываем чаты: освобождаем username и удаляем только что
+          // созданный auth-аккаунт (или хотя бы выходим).
           keepLoginOpen = true;
+          await releaseUsername(cred.user!.uid, username);
           try {
             final u = cred.user;
             if (u != null) {
               await u.delete().timeout(const Duration(seconds: 8));
             }
           } catch (_) {
+            try {
+              await slinePushLogout();
+            } catch (_) {}
             try {
               await FirebaseAuth.instance
                   .signOut()
@@ -8388,8 +8677,12 @@ class _MainShellState extends State<MainShell>
     final st = WidgetsBinding.instance.lifecycleState;
     SLineAppLifecycle.setForeground(st == null || st == AppLifecycleState.resumed);
     SLineDeepLinks.pending.addListener(_consumePendingLink);
+    SLinePushIntents.pendingChatKey.addListener(_consumePendingPush);
     _boot();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _consumePendingLink());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _consumePendingLink();
+      _consumePendingPush();
+    });
   }
 
   bool _openingDeepLink = false;
@@ -8406,6 +8699,106 @@ class _MainShellState extends State<MainShell>
     } finally {
       _openingDeepLink = false;
     }
+  }
+
+  bool _openingPush = false;
+
+  Future<void> _consumePendingPush() async {
+    final key = SLinePushIntents.pendingChatKey.value;
+    if (key == null || key.isEmpty || _openingPush || !mounted) return;
+    _openingPush = true;
+    SLinePushIntents.pendingChatKey.value = null;
+    try {
+      await _openPushChat(key);
+    } catch (_) {
+    } finally {
+      _openingPush = false;
+      if (mounted && SLinePushIntents.pendingChatKey.value != null) {
+        WidgetsBinding.instance
+            .addPostFrameCallback((_) => _consumePendingPush());
+      }
+    }
+  }
+
+  Future<void> _openPushChat(String rawKey) async {
+    if (!mounted) return;
+    final key = rawKey.trim();
+    if (key.isEmpty) return;
+    final me = widget.user.uid;
+    if (key.startsWith('saved_') || key == me) {
+      if (!mounted) return;
+      await Navigator.of(context).push(SLineChatRoute(
+          builder: (_) => ChatScreen(
+              user: widget.user,
+              peer: Profile.saved(me),
+              chatKey: 'saved_$me',
+              myProfile: myProfile)));
+      return;
+    }
+    SlEntityInfo? info;
+    if (key.startsWith('g_') ||
+        key.startsWith('c_') ||
+        key.startsWith('tables/')) {
+      try {
+        info = await slResolveEntity(key);
+      } catch (_) {}
+    }
+    if (info != null) {
+      if (!mounted) return;
+      final ent = info;
+      if (ent.isChannel) {
+        await Navigator.of(context).push(SLineChatRoute(
+            builder: (_) => ChannelScreen(
+                user: widget.user,
+                channelId: ent.id,
+                chatKey: ent.chatKey,
+                channelName: ent.name,
+                avatarUrl: ent.avatarUrl,
+                description: ent.description,
+                isAdmin: ent.adminId == me || ent.ownerId == me,
+                isPublic: ent.isPublic,
+                slug: ent.slug)));
+      } else {
+        await Navigator.of(context).push(SLineChatRoute(
+            builder: (_) => ChatScreen(
+                user: widget.user,
+                peer: ent.toProfile(),
+                chatKey: ent.chatKey,
+                myProfile: myProfile)));
+      }
+      return;
+    }
+    // Личный чат: ключ uidA_uidB (или просто uid собеседника).
+    var peerUid = '';
+    if (key.contains('_')) {
+      for (final part in key.split('_')) {
+        final p = part.trim();
+        if (p.isNotEmpty && p != me && p.length >= 8) {
+          peerUid = p;
+          break;
+        }
+      }
+    } else if (key != me && key.length >= 8) {
+      peerUid = key;
+    }
+    if (peerUid.isEmpty) return;
+    Profile? loaded;
+    try {
+      loaded = await loadProfile(peerUid);
+    } catch (_) {}
+    final peer = loaded ??
+        Profile(
+            id: peerUid,
+            firstName: peerUid.length > 6 ? peerUid.substring(0, 6) : peerUid,
+            username: peerUid.length >= 6 ? peerUid.substring(0, 6) : peerUid,
+            color: '#4C7CF3');
+    if (!mounted) return;
+    await Navigator.of(context).push(SLineChatRoute(
+        builder: (_) => ChatScreen(
+            user: widget.user,
+            peer: peer,
+            chatKey: dmPairKey(me, peerUid),
+            myProfile: myProfile)));
   }
 
   @override
@@ -8506,6 +8899,7 @@ class _MainShellState extends State<MainShell>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     SLineDeepLinks.pending.removeListener(_consumePendingLink);
+    SLinePushIntents.pendingChatKey.removeListener(_consumePendingPush);
     _callsSub?.cancel();
     _tabAnim.dispose();
     super.dispose();
@@ -9395,6 +9789,9 @@ class _ChatsPageState extends State<ChatsPage> {
         try {
           final u = FirebaseAuth.instance.currentUser;
           if (u != null && u.uid == uid) {
+            try {
+              await slinePushLogout();
+            } catch (_) {}
             await FirebaseAuth.instance.signOut();
           }
         } catch (_) {}
@@ -12705,6 +13102,8 @@ class _ProfilePageState extends State<ProfilePage> {
   bool isContact = false;
   late final nameC =
       TextEditingController(text: widget.profile.firstName);
+  late final usernameC =
+      TextEditingController(text: widget.profile.username);
   late final bioC = TextEditingController(text: widget.profile.bio ?? '');
   late final avatarC =
       TextEditingController(text: widget.profile.avatarUrl ?? '');
@@ -12787,19 +13186,59 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _save() async {
+    final newName = nameC.text.trim();
+    final oldUname = widget.profile.username.trim().toLowerCase();
+    final typedUname = usernameC.text.trim().toLowerCase();
+    final changing = widget.isMe && typedUname != oldUname;
+    final newUname = typedUname;
+    if (changing) {
+      if (!RegExp(r'^[a-z0-9_]{3,32}$').hasMatch(newUname)) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Username от 3 до 32 символов (a-z, 0-9, _)')));
+        return;
+      }
+      if (isReservedSlineUsername(newUname)) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Этот username зарезервирован. Выберите другой.')));
+        return;
+      }
+    }
     setState(() => saving = true);
+    var claimedNew = false;
     try {
+      if (changing) {
+        if (await isUsernameTaken(newUname, excludeUid: widget.user.uid)) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Username @$newUname уже занят')));
+          }
+          return;
+        }
+        claimedNew = await claimUsername(widget.user.uid, newUname);
+        if (!claimedNew) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Username @$newUname уже занят')));
+          }
+          return;
+        }
+      }
       await profilesRef().child(widget.user.uid).update({
-        'first_name': nameC.text.trim(),
+        'first_name': newName,
         'bio': bioC.text.trim(),
         'avatar_url': avatarC.text.trim().isEmpty ? null : avatarC.text.trim(),
+        if (changing) 'username': newUname,
       });
+      if (changing) {
+        await releaseUsername(widget.user.uid, oldUname);
+      }
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('Сохранено')));
         Navigator.pop(context);
       }
     } catch (e) {
+      if (claimedNew) await releaseUsername(widget.user.uid, newUname);
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(permissionHelp(e))));
@@ -12872,7 +13311,7 @@ class _ProfilePageState extends State<ProfilePage> {
         'sender_id': uid,
         'receiver_id': peerUid,
         ...canonicalGiftMessageFields(def, instanceId),
-        'created_at': now.toIso8601String(),
+        'created_at': now.toUtc().toIso8601String(),
         'created_at_ms': now.millisecondsSinceEpoch,
         'status': 'sent',
       });
@@ -13296,6 +13735,13 @@ class _ProfilePageState extends State<ProfilePage> {
                             label: const Text('Аватар из галереи'),
                           ),
                           const SizedBox(height: 4),
+                          TextField(
+                              controller: usernameC,
+                              decoration: const InputDecoration(
+                                  labelText: 'Username', prefixText: '@'),
+                              autocorrect: false,
+                              enableSuggestions: false),
+                          const SizedBox(height: 12),
                           TextField(
                               controller: nameC,
                               decoration: const InputDecoration(
@@ -14587,7 +15033,7 @@ class _ChatScreenState extends State<ChatScreen> {
           'gift_collectible': giftFields['gift_collectible'],
           'gift_instance': giftFields['gift_instance'],
         },
-        'created_at': now.toIso8601String(),
+        'created_at': now.toUtc().toIso8601String(),
         'created_at_ms': now.millisecondsSinceEpoch,
         'status': 'sent',
         if (replyTarget != null) 'reply_to': replyTarget.id,
@@ -14640,7 +15086,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 'receiver_id': widget.user.uid,
                 'content': reply,
                 'type': 'text',
-                'created_at': now.toIso8601String(),
+                'created_at': now.toUtc().toIso8601String(),
                 'created_at_ms': now.millisecondsSinceEpoch + 1,
                 'from_bot': true,
               });
@@ -14696,7 +15142,7 @@ class _ChatScreenState extends State<ChatScreen> {
         // Пуш — побочный эффект: не задерживаем отправку сообщения,
         // если workers.dev/ntfy недоступны.
         unawaited(enqueuePushNotify(
-          toUid: widget.peer.id,
+          toUid: peerUid ?? '',
           title: from,
           body: preview,
           chatKey: widget.chatKey,
@@ -22928,7 +23374,12 @@ class _SettingsPageState extends State<SettingsPage> {
         id: 'logout',
         icon: Icons.logout_rounded,
         title: 'Выйти',
-        action: () => FirebaseAuth.instance.signOut(),
+        action: () async {
+          try {
+            await slinePushLogout();
+          } catch (_) {}
+          await FirebaseAuth.instance.signOut();
+        },
         danger: true,
       ),
     ];
@@ -23579,6 +24030,9 @@ class _AccountsPageState extends State<AccountsPage> {
     if (ok != true) return;
     SLineAuthLock.pendingCode.value = false;
     SLineAuthLock.holdLogin.value = false;
+    try {
+      await slinePushLogout();
+    } catch (_) {}
     try {
       await FirebaseAuth.instance.signOut();
     } catch (_) {}
@@ -24396,16 +24850,34 @@ class _CreateBotPageState extends State<CreateBotPage> {
           'help': 'Команды: /start, /help',
         },
       });
-      await profilesRef().child(botId).set({
-        'first_name': name,
-        'username': uname,
-        'avatar_url': avatarUrl,
-        'bio': descC.text.trim(),
-        'is_bot': true,
-        'owner_id': widget.user.uid,
-        'created_at': now,
-        'color': '#2AABEE',
-      });
+      if (!await claimUsername(botId, uname)) {
+        try {
+          await botRef.remove();
+        } catch (_) {}
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Username @$uname уже занят')));
+        }
+        return;
+      }
+      try {
+        await profilesRef().child(botId).set({
+          'first_name': name,
+          'username': uname,
+          'avatar_url': avatarUrl,
+          'bio': descC.text.trim(),
+          'is_bot': true,
+          'owner_id': widget.user.uid,
+          'created_at': now,
+          'color': '#2AABEE',
+        });
+      } catch (_) {
+        await releaseUsername(botId, uname);
+        try {
+          await botRef.remove();
+        } catch (_) {}
+        rethrow;
+      }
       if (!mounted) return;
       Navigator.of(context).pushReplacement(MaterialPageRoute(
         builder: (_) => BotTokenPage(
@@ -24835,13 +25307,28 @@ class _CreateChannelPageState extends State<CreateChannelPage> {
     try {
       final slug = (linkC.text.trim().isEmpty ? name : linkC.text.trim())
           .toLowerCase()
-          .replaceAll(RegExp(r'[^a-z0-9_-]'), '-')
-          .replaceAll(RegExp(r'-+'), '-');
+          .replaceAll(RegExp(r'[^a-z0-9_]'), '');
       if (slug.length < 3) {
         if (mounted) {
           setState(() => loading = false);
           ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
               content: Text('Username канала от 3 символов (a-z, 0-9)')));
+        }
+        return;
+      }
+      if (slug.length > 32) {
+        if (mounted) {
+          setState(() => loading = false);
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Username канала до 32 символов')));
+        }
+        return;
+      }
+      if (isReservedSlineUsername(slug)) {
+        if (mounted) {
+          setState(() => loading = false);
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Этот username зарезервирован. Выберите другой.')));
         }
         return;
       }
@@ -24883,6 +25370,16 @@ class _CreateChannelPageState extends State<CreateChannelPage> {
         } catch (e) {
           lastErr = e;
         }
+      }
+      if (!await claimUsername(id, slug)) {
+        try {
+          await slDeleteEntityNodes(id, true);
+        } catch (_) {}
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Username @$slug уже занят')));
+        }
+        return;
       }
       try {
         await FirebaseDatabase.instance
@@ -25183,8 +25680,23 @@ class _CreateGroupPageState extends State<CreateGroupPage> {
             .replaceAll(RegExp(r'[^a-z0-9_]'), '');
       }
       if (slug.isEmpty) slug = id;
-      if (slug.length >= 3 &&
-          (await isSlugTaken(slug) || await isUsernameTaken(slug))) {
+      if (slug.length < 3 || slug.length > 32) {
+        if (mounted) {
+          setState(() => loading = false);
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Username группы от 3 до 32 символов')));
+        }
+        return;
+      }
+      if (isReservedSlineUsername(slug)) {
+        if (mounted) {
+          setState(() => loading = false);
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Этот username зарезервирован. Выберите другой.')));
+        }
+        return;
+      }
+      if (await isSlugTaken(slug) || await isUsernameTaken(slug)) {
         if (mounted) {
           setState(() => loading = false);
           ScaffoldMessenger.of(context).showSnackBar(
@@ -25216,6 +25728,16 @@ class _CreateGroupPageState extends State<CreateGroupPage> {
         } catch (e) {
           lastErr = e;
         }
+      }
+      if (!await claimUsername(id, slug)) {
+        try {
+          await slDeleteEntityNodes(id, false);
+        } catch (_) {}
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Username @$slug уже занят')));
+        }
+        return;
       }
       final members = {widget.user.uid: true};
       for (final uid in selected.keys) {
@@ -25590,9 +26112,16 @@ class _ChannelScreenState extends State<ChannelScreen> {
         'sender_id': widget.user.uid,
         'content': t,
         'type': 'text',
-        'created_at': now.toIso8601String(),
+        'created_at': now.toUtc().toIso8601String(),
         'created_at_ms': now.millisecondsSinceEpoch,
       });
+      final preview = t.length > 80 ? '${t.substring(0, 80)}…' : t;
+      unawaited(enqueuePushNotify(
+        toUid: '',
+        title: widget.channelName.isNotEmpty ? widget.channelName : 'SLine',
+        body: preview,
+        chatKey: chatKey,
+      ));
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)
