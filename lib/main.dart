@@ -49,8 +49,9 @@ class SLineColors {
   static const lInput = Color(0xFFEFEFF4);
   static const lBubble = Color(0xFFFFFFFF);
 
-  static const accentA = Color(0xFF3390EC);
-  static const accentB = Color(0xFF2AABEE);
+  // accent-цвета меняются вместе с выбранным праздничным оформлением
+  static Color accentA = const Color(0xFF3390EC);
+  static Color accentB = const Color(0xFF2AABEE);
   static const mint = Color(0xFF34C759);
   static const danger = Color(0xFFFF3B30);
 }
@@ -1348,11 +1349,411 @@ DatabaseReference profilesRef() =>
 DatabaseReference chatMsgsRef(String key) =>
     FirebaseDatabase.instance.ref('chat_msgs/$key');
 
+/// Палитра одного режима (светлая/тёмная) для праздничного оформления.
+class SLineModePalette {
+  final Color bg;
+  final Color panel;
+  final Color hover;
+  final Color text;
+  final Color muted;
+  final Color input;
+  final Color bubbleThem;
+  final Color line;
+  final Color accentA;
+  final Color accentB;
+  final Color bubbleMeA;
+  final Color bubbleMeB;
+  const SLineModePalette({
+    required this.bg,
+    required this.panel,
+    required this.hover,
+    required this.text,
+    required this.muted,
+    required this.input,
+    required this.bubbleThem,
+    required this.line,
+    required this.accentA,
+    required this.accentB,
+    required this.bubbleMeA,
+    required this.bubbleMeB,
+  });
+}
+
+/// Праздничное оформление всего SLine: палитра, обои чата и декор.
+class SLineHolidayTheme {
+  final String id;
+  final String name;
+  final String emoji;
+  final List<Color> preview;
+  final SLineModePalette light;
+  final SLineModePalette dark;
+  final String wallpaperLight;
+  final String wallpaperDark;
+  final List<String> overlayGlyphs;
+  final Color overlayLight;
+  final Color overlayDark;
+  final double wallpaperScrim;
+  final double atmosphereLight;
+  final double atmosphereDark;
+  const SLineHolidayTheme({
+    required this.id,
+    required this.name,
+    required this.emoji,
+    required this.preview,
+    required this.light,
+    required this.dark,
+    required this.wallpaperLight,
+    required this.wallpaperDark,
+    required this.overlayGlyphs,
+    required this.overlayLight,
+    required this.overlayDark,
+    this.wallpaperScrim = 0.18,
+    this.atmosphereLight = 0.30,
+    this.atmosphereDark = 0.28,
+  });
+  String wallpaper(bool isLight) => isLight ? wallpaperLight : wallpaperDark;
+}
+
+const List<SLineHolidayTheme> slineHolidayThemes = [
+  SLineHolidayTheme(
+    id: 'new_year',
+    name: 'Новый год',
+    emoji: '🎄',
+    preview: [Color(0xFF2F5F9E), Color(0xFF6FA8E8), Color(0xFFB9D8FA)],
+    light: SLineModePalette(
+      bg: Color(0xFFF2F2F7),
+      panel: Color(0xFFFFFFFF),
+      hover: Color(0xFFE5E5EA),
+      text: Color(0xFF000000),
+      muted: Color(0xFF8E8E93),
+      input: Color(0xFFEFEFF4),
+      bubbleThem: Color(0xFFFFFFFF),
+      line: Color(0x14000000),
+      accentA: Color(0xFF3390EC),
+      accentB: Color(0xFF2AABEE),
+      bubbleMeA: Color(0xFF3390EC),
+      bubbleMeB: Color(0xFF2AABEE),
+    ),
+    dark: SLineModePalette(
+      bg: Color(0xFF0E1621),
+      panel: Color(0xFF17212B),
+      hover: Color(0xFF202B36),
+      text: Color(0xFFF5F7FA),
+      muted: Color(0xFF8B9AA8),
+      input: Color(0xFF242F3D),
+      bubbleThem: Color(0xFF182533),
+      line: Color(0x1AFFFFFF),
+      accentA: Color(0xFF3390EC),
+      accentB: Color(0xFF2AABEE),
+      bubbleMeA: Color(0xFF3390EC),
+      bubbleMeB: Color(0xFF2AABEE),
+    ),
+    wallpaperLight: 'assets/wallpapers/new_year_light.jpg',
+    wallpaperDark: 'assets/wallpapers/new_year_dark.jpg',
+    overlayGlyphs: ['❄', '❅', '❆'],
+    overlayLight: Color(0xFF4E97DD),
+    overlayDark: Color(0xFFFFFFFF),
+    wallpaperScrim: 0.16,
+    atmosphereLight: 0.44,
+    atmosphereDark: 0.38,
+  ),
+  SLineHolidayTheme(
+    id: 'easter',
+    name: 'Пасха',
+    emoji: '🐣',
+    preview: [Color(0xFFF3B0D0), Color(0xFFC7A6F2), Color(0xFFA9D8F7)],
+    light: SLineModePalette(
+      bg: Color(0xFFFFF7FB),
+      panel: Color(0xFFFFFFFF),
+      hover: Color(0xFFFDECF4),
+      text: Color(0xFF3A2438),
+      muted: Color(0xFF8D7489),
+      input: Color(0xFFF8EAF1),
+      bubbleThem: Color(0xFFFFFFFF),
+      line: Color(0x1F9B5E8C),
+      accentA: Color(0xFFA66CDB),
+      accentB: Color(0xFFF28CB8),
+      bubbleMeA: Color(0xFFB47CE8),
+      bubbleMeB: Color(0xFFF08FB6),
+    ),
+    dark: SLineModePalette(
+      bg: Color(0xFF221729),
+      panel: Color(0xFF2D2036),
+      hover: Color(0xFF3A2A45),
+      text: Color(0xFFFBF2FF),
+      muted: Color(0xFFB6A1C4),
+      input: Color(0xFF3D2C49),
+      bubbleThem: Color(0xFF2D2036),
+      line: Color(0x24FFFFFF),
+      accentA: Color(0xFFD2A5FF),
+      accentB: Color(0xFFFFA0CB),
+      bubbleMeA: Color(0xFF9C6BE0),
+      bubbleMeB: Color(0xFFE57FAE),
+    ),
+    wallpaperLight: 'assets/wallpapers/easter_light.jpg',
+    wallpaperDark: 'assets/wallpapers/easter_dark.jpg',
+    overlayGlyphs: ['🥚', '🐰', '🌷', '🐣', '🌸'],
+    overlayLight: Color(0xFFB47CE8),
+    overlayDark: Color(0xFFE9C8FF),
+    wallpaperScrim: 0.12,
+  ),
+  SLineHolidayTheme(
+    id: 'halloween',
+    name: 'Хэллоуин',
+    emoji: '🎃',
+    preview: [Color(0xFFE86A1C), Color(0xFF7C3FB8), Color(0xFF2A1D3C)],
+    light: SLineModePalette(
+      bg: Color(0xFFF6EFE5),
+      panel: Color(0xFFFFFAF2),
+      hover: Color(0xFFF1E1CC),
+      text: Color(0xFF2B1B12),
+      muted: Color(0xFF8A7362),
+      input: Color(0xFFEFE1D0),
+      bubbleThem: Color(0xFFFFFAF2),
+      line: Color(0x242B1B12),
+      accentA: Color(0xFFE86A1C),
+      accentB: Color(0xFF7C3FB8),
+      bubbleMeA: Color(0xFFF28A2E),
+      bubbleMeB: Color(0xFF9B4FD1),
+    ),
+    dark: SLineModePalette(
+      bg: Color(0xFF120D1A),
+      panel: Color(0xFF1E152B),
+      hover: Color(0xFF2A1D3C),
+      text: Color(0xFFF6EFFF),
+      muted: Color(0xFFAC9ABF),
+      input: Color(0xFF2C1F3D),
+      bubbleThem: Color(0xFF1E152B),
+      line: Color(0x26FFFFFF),
+      accentA: Color(0xFFFF8B2E),
+      accentB: Color(0xFFBC70FF),
+      bubbleMeA: Color(0xFFE5671A),
+      bubbleMeB: Color(0xFF8D3BD1),
+    ),
+    wallpaperLight: 'assets/wallpapers/halloween_light.jpg',
+    wallpaperDark: 'assets/wallpapers/halloween_dark.jpg',
+    overlayGlyphs: ['🎃', '🦇', '👻', '🕸️', '🌙'],
+    overlayLight: Color(0xFFE86A1C),
+    overlayDark: Color(0xFFFF9E4D),
+    wallpaperScrim: 0.16,
+  ),
+  SLineHolidayTheme(
+    id: 'mayday',
+    name: 'Праздник Весны и Труда',
+    emoji: '🌷',
+    preview: [Color(0xFF2EA44E), Color(0xFF74C987), Color(0xFFE64B4B)],
+    light: SLineModePalette(
+      bg: Color(0xFFF3FAF0),
+      panel: Color(0xFFFFFFFF),
+      hover: Color(0xFFE3F4DD),
+      text: Color(0xFF17301A),
+      muted: Color(0xFF68866C),
+      input: Color(0xFFE8F4E4),
+      bubbleThem: Color(0xFFFFFFFF),
+      line: Color(0x1F17301A),
+      accentA: Color(0xFF2EA44E),
+      accentB: Color(0xFFE64B4B),
+      bubbleMeA: Color(0xFF49BA66),
+      bubbleMeB: Color(0xFF2D9850),
+    ),
+    dark: SLineModePalette(
+      bg: Color(0xFF0F1F12),
+      panel: Color(0xFF162B1A),
+      hover: Color(0xFF1E3B23),
+      text: Color(0xFFF1FAF1),
+      muted: Color(0xFF9CB99F),
+      input: Color(0xFF203B24),
+      bubbleThem: Color(0xFF162B1A),
+      line: Color(0x24FFFFFF),
+      accentA: Color(0xFF5BD67A),
+      accentB: Color(0xFFFF7A6B),
+      bubbleMeA: Color(0xFF36A657),
+      bubbleMeB: Color(0xFF227A3E),
+    ),
+    wallpaperLight: 'assets/wallpapers/mayday_light.jpg',
+    wallpaperDark: 'assets/wallpapers/mayday_dark.jpg',
+    overlayGlyphs: ['🌷', '🌼', '🌿', '☀️', '✿'],
+    overlayLight: Color(0xFF2EA44E),
+    overlayDark: Color(0xFF8BE09E),
+    wallpaperScrim: 0.12,
+  ),
+  SLineHolidayTheme(
+    id: 'victory',
+    name: 'День Победы',
+    emoji: '🎗️',
+    preview: [Color(0xFFC63A2B), Color(0xFFD99A1F), Color(0xFF3A1514)],
+    light: SLineModePalette(
+      bg: Color(0xFFF8F1E6),
+      panel: Color(0xFFFFFFFF),
+      hover: Color(0xFFF2E3CF),
+      text: Color(0xFF2A1A12),
+      muted: Color(0xFF8B7667),
+      input: Color(0xFFF2E5D4),
+      bubbleThem: Color(0xFFFFFFFF),
+      line: Color(0x212A1A12),
+      accentA: Color(0xFFC63A2B),
+      accentB: Color(0xFFD99A1F),
+      bubbleMeA: Color(0xFFD9534F),
+      bubbleMeB: Color(0xFFC08A2E),
+    ),
+    dark: SLineModePalette(
+      bg: Color(0xFF1A1110),
+      panel: Color(0xFF261817),
+      hover: Color(0xFF352221),
+      text: Color(0xFFFFF4E8),
+      muted: Color(0xFFBBA193),
+      input: Color(0xFF33201E),
+      bubbleThem: Color(0xFF261817),
+      line: Color(0x26FFFFFF),
+      accentA: Color(0xFFFF6B57),
+      accentB: Color(0xFFFFB13B),
+      bubbleMeA: Color(0xFFC43A2B),
+      bubbleMeB: Color(0xFF8E231A),
+    ),
+    wallpaperLight: 'assets/wallpapers/victory_light.jpg',
+    wallpaperDark: 'assets/wallpapers/victory_dark.jpg',
+    overlayGlyphs: ['🎗️', '⭐', '🌺', '🕊️'],
+    overlayLight: Color(0xFFC63A2B),
+    overlayDark: Color(0xFFFFB13B),
+    wallpaperScrim: 0.18,
+  ),
+  SLineHolidayTheme(
+    id: 'russia',
+    name: 'День России',
+    emoji: '🇷🇺',
+    preview: [Color(0xFFFFFFFF), Color(0xFF3F86E3), Color(0xFFE03A3E)],
+    light: SLineModePalette(
+      bg: Color(0xFFF2F7FC),
+      panel: Color(0xFFFFFFFF),
+      hover: Color(0xFFE5EEF9),
+      text: Color(0xFF101C2C),
+      muted: Color(0xFF6E8096),
+      input: Color(0xFFE7F0F9),
+      bubbleThem: Color(0xFFFFFFFF),
+      line: Color(0x20101C2C),
+      accentA: Color(0xFF2B6FD6),
+      accentB: Color(0xFFE03A3E),
+      bubbleMeA: Color(0xFF3D86E3),
+      bubbleMeB: Color(0xFF2A5FBF),
+    ),
+    dark: SLineModePalette(
+      bg: Color(0xFF0D1520),
+      panel: Color(0xFF142131),
+      hover: Color(0xFF1C2D42),
+      text: Color(0xFFF2F7FF),
+      muted: Color(0xFF95A8C0),
+      input: Color(0xFF1E3046),
+      bubbleThem: Color(0xFF142131),
+      line: Color(0x24FFFFFF),
+      accentA: Color(0xFF5AA0FF),
+      accentB: Color(0xFFFF6B6E),
+      bubbleMeA: Color(0xFF2B6FD6),
+      bubbleMeB: Color(0xFF1D4E9E),
+    ),
+    wallpaperLight: 'assets/wallpapers/russia_light.jpg',
+    wallpaperDark: 'assets/wallpapers/russia_dark.jpg',
+    overlayGlyphs: ['🤍', '💙', '❤️', '⭐'],
+    overlayLight: Color(0xFF2B6FD6),
+    overlayDark: Color(0xFF7FB7FF),
+    wallpaperScrim: 0.12,
+  ),
+  SLineHolidayTheme(
+    id: 'cosmonautics',
+    name: 'День космонавтики',
+    emoji: '🚀',
+    preview: [Color(0xFF0D1237), Color(0xFF4B5BE8), Color(0xFF16A6C9)],
+    light: SLineModePalette(
+      bg: Color(0xFFF0F2FB),
+      panel: Color(0xFFFFFFFF),
+      hover: Color(0xFFE3E6FA),
+      text: Color(0xFF15152E),
+      muted: Color(0xFF6D7092),
+      input: Color(0xFFE6E8F8),
+      bubbleThem: Color(0xFFFFFFFF),
+      line: Color(0x2015152E),
+      accentA: Color(0xFF4B5BE8),
+      accentB: Color(0xFF16A6C9),
+      bubbleMeA: Color(0xFF5B6CF0),
+      bubbleMeB: Color(0xFF2C3EB5),
+    ),
+    dark: SLineModePalette(
+      bg: Color(0xFF070A1B),
+      panel: Color(0xFF101633),
+      hover: Color(0xFF192147),
+      text: Color(0xFFF2F5FF),
+      muted: Color(0xFF9AA3CC),
+      input: Color(0xFF1B2450),
+      bubbleThem: Color(0xFF101633),
+      line: Color(0x24FFFFFF),
+      accentA: Color(0xFF7C8CFF),
+      accentB: Color(0xFF3FD5F2),
+      bubbleMeA: Color(0xFF4B5BE8),
+      bubbleMeB: Color(0xFF27308F),
+    ),
+    wallpaperLight: 'assets/wallpapers/cosmonautics_light.jpg',
+    wallpaperDark: 'assets/wallpapers/cosmonautics_dark.jpg',
+    overlayGlyphs: ['⭐', '🚀', '🪐', '✨', '🌙'],
+    overlayLight: Color(0xFF4B5BE8),
+    overlayDark: Color(0xFF9BA8FF),
+    wallpaperScrim: 0.16,
+  ),
+  SLineHolidayTheme(
+    id: 'classic',
+    name: 'Обычный дизайн',
+    emoji: '✨',
+    preview: [Color(0xFF3390EC), Color(0xFF2AABEE), Color(0xFFFFD86B)],
+    light: SLineModePalette(
+      bg: Color(0xFFF2F2F7),
+      panel: Color(0xFFFFFFFF),
+      hover: Color(0xFFE5E5EA),
+      text: Color(0xFF000000),
+      muted: Color(0xFF8E8E93),
+      input: Color(0xFFEFEFF4),
+      bubbleThem: Color(0xFFFFFFFF),
+      line: Color(0x14000000),
+      accentA: Color(0xFF3390EC),
+      accentB: Color(0xFF2AABEE),
+      bubbleMeA: Color(0xFF3390EC),
+      bubbleMeB: Color(0xFF2AABEE),
+    ),
+    dark: SLineModePalette(
+      bg: Color(0xFF0E1621),
+      panel: Color(0xFF17212B),
+      hover: Color(0xFF202B36),
+      text: Color(0xFFF5F7FA),
+      muted: Color(0xFF8B9AA8),
+      input: Color(0xFF242F3D),
+      bubbleThem: Color(0xFF182533),
+      line: Color(0x1AFFFFFF),
+      accentA: Color(0xFF3390EC),
+      accentB: Color(0xFF2AABEE),
+      bubbleMeA: Color(0xFF3390EC),
+      bubbleMeB: Color(0xFF2AABEE),
+    ),
+    wallpaperLight: 'assets/wallpapers/classic_stars.jpg',
+    wallpaperDark: 'assets/wallpapers/classic_stars_dark.jpg',
+    overlayGlyphs: ['⭐', '✨'],
+    overlayLight: Color(0xFFE0A21A),
+    overlayDark: Color(0xFFFFD86B),
+    wallpaperScrim: 0.18,
+  ),
+];
+
+SLineHolidayTheme slineHolidayById(String id) {
+  for (final h in slineHolidayThemes) {
+    if (h.id == id) return h;
+  }
+  return slineHolidayThemes.first;
+}
+
 /// Глобальная тема
 class ThemeController extends ChangeNotifier {
-  bool light = true; // светлая тема по умолчанию
-  Color bubbleMeA = SLineColors.accentA;
-  Color bubbleMeB = SLineColors.accentB;
+  /// system | light | dark. По умолчанию — как в системе.
+  String _mode = 'system';
+  bool _systemLight = true;
+  String holidayId = 'new_year';
+  Color? _customBubbleA;
+  Color? _customBubbleB;
   Color? chatWallpaper; // null = стандартный фон
   int wallpaperIndex = 0;
 
@@ -1389,52 +1790,150 @@ class ThemeController extends ChangeNotifier {
     [Color(0xFF0F172A), Color(0xFF1E293B)],
   ];
 
+  ThemeController() {
+    try {
+      _systemLight =
+          PlatformDispatcher.instance.platformBrightness == Brightness.light;
+    } catch (_) {
+      _systemLight = true;
+    }
+  }
+
+  String get mode => _mode;
+  bool get isSystemMode => _mode == 'system';
+  bool get light => _mode == 'system'
+      ? _systemLight
+      : _mode == 'light';
+  SLineHolidayTheme get holiday => slineHolidayById(holidayId);
+  SLineModePalette get palette => light ? holiday.light : holiday.dark;
+
+  Color get bubbleMeA => _customBubbleA ?? palette.bubbleMeA;
+  Color get bubbleMeB => _customBubbleB ?? palette.bubbleMeB;
+
   List<Color>? get wallpaperGradient {
     final i = wallpaperIndex.clamp(0, wallpaperGrads.length - 1);
     return wallpaperGrads[i];
   }
 
-  void toggle() {
-    light = !light;
+  Future<void> load() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final f = File('${dir.path}/sline_appearance.json');
+      if (await f.exists()) {
+        final raw = jsonDecode(await f.readAsString());
+        if (raw is Map) {
+          final m = raw['mode']?.toString() ?? 'system';
+          _mode = (m == 'light' || m == 'dark' || m == 'system') ? m : 'system';
+          holidayId = slineHolidayById(raw['holiday']?.toString() ?? 'new_year').id;
+          final wi = int.tryParse(raw['wallpaperIndex']?.toString() ?? '');
+          if (wi != null) {
+            wallpaperIndex = wi.clamp(0, wallpapers.length - 1);
+            chatWallpaper = wallpapers[wallpaperIndex];
+          }
+          final ba = int.tryParse(raw['bubbleA']?.toString() ?? '');
+          final bb = int.tryParse(raw['bubbleB']?.toString() ?? '');
+          if (ba != null) _customBubbleA = Color(ba);
+          if (bb != null) _customBubbleB = Color(bb);
+        }
+      }
+    } catch (_) {}
+    _applyPalette();
+  }
+
+  Future<void> _save() async {
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final f = File('${dir.path}/sline_appearance.json');
+      await f.writeAsString(jsonEncode({
+        'mode': _mode,
+        'holiday': holidayId,
+        'wallpaperIndex': wallpaperIndex,
+        'bubbleA': _customBubbleA?.toARGB32(),
+        'bubbleB': _customBubbleB?.toARGB32(),
+      }), flush: false);
+    } catch (_) {}
+  }
+
+  void _applyPalette() {
+    final p = palette;
+    SLineColors.accentA = p.accentA;
+    SLineColors.accentB = p.accentB;
+  }
+
+  void _changed() {
+    _applyPalette();
     notifyListeners();
+    unawaited(_save());
+  }
+
+  void setMode(String m) {
+    if (m != 'light' && m != 'dark' && m != 'system') m = 'system';
+    if (_mode == m) return;
+    _mode = m;
+    _changed();
+  }
+
+  void updateSystemBrightness(bool isLight) {
+    if (_systemLight == isLight) return;
+    _systemLight = isLight;
+    if (_mode == 'system') notifyListeners();
+  }
+
+  void setHoliday(String id) {
+    final h = slineHolidayById(id);
+    if (holidayId == h.id && wallpaperIndex == 0) return;
+    holidayId = h.id;
+    // Праздник сразу показывает свои обои и акцентные пузырьки.
+    wallpaperIndex = 0;
+    chatWallpaper = null;
+    _customBubbleA = null;
+    _customBubbleB = null;
+    _changed();
+  }
+
+  void toggle() {
+    setMode(light ? 'dark' : 'light');
   }
 
   void setBubbleColors(Color a, Color b) {
-    bubbleMeA = a;
-    bubbleMeB = b;
-    notifyListeners();
+    _customBubbleA = a;
+    _customBubbleB = b;
+    _changed();
   }
 
   void setWallpaper(int index) {
     wallpaperIndex = index.clamp(0, wallpapers.length - 1);
     chatWallpaper = wallpapers[wallpaperIndex];
-    notifyListeners();
+    _changed();
   }
 
-  /// Новогодние обои включены по умолчанию (индекс 0).
-  bool get isNewYearWallpaper => wallpaperIndex == 0;
+  /// Обои выбранного праздника/обычного дизайна (индекс 0).
+  bool get isNewYearWallpaper => wallpaperIndex == 0 && holidayId == 'new_year';
+  bool get isHolidayWallpaper => wallpaperIndex == 0;
 
-  /// Актуальные обои чата: новогодние или классические (при выборе другого фона).
+  /// Актуальные обои чата: обои выбранной темы или классические (при выборе другого фона).
   String get chatWallpaperAsset {
-    if (isNewYearWallpaper) {
-      return light
-          ? 'assets/wallpapers/new_year_light.jpg'
-          : 'assets/wallpapers/new_year_dark.jpg';
+    if (wallpaperIndex == 0) {
+      return holiday.wallpaper(light);
     }
     return light
         ? 'assets/wallpapers/chat_doodle.jpg'
         : 'assets/wallpapers/chat_doodle_dark.jpg';
   }
 
-  Color get bg => light ? SLineColors.lBg : SLineColors.dBg;
-  Color get panel => light ? SLineColors.lPanel : SLineColors.dPanel;
-  Color get hover => light ? SLineColors.lHover : SLineColors.dHover;
-  Color get text => light ? SLineColors.lText : SLineColors.dText;
-  Color get muted => light ? SLineColors.lMuted : SLineColors.dMuted;
-  Color get input => light ? SLineColors.lInput : SLineColors.dInput;
-  Color get bubbleThem => light ? SLineColors.lBubble : SLineColors.dBubble;
-  Color get line =>
-      light ? const Color(0x14000000) : const Color(0x1AFFFFFF);
+  double get chatWallpaperScrim =>
+      wallpaperIndex == 0 ? holiday.wallpaperScrim : 0.35;
+
+  Color get bg => palette.bg;
+  Color get panel => palette.panel;
+  Color get hover => palette.hover;
+  Color get text => palette.text;
+  Color get muted => palette.muted;
+  Color get input => palette.input;
+  Color get bubbleThem => palette.bubbleThem;
+  Color get line => palette.line;
+  Color get accentA => palette.accentA;
+  Color get accentB => palette.accentB;
   Color get chatBg => chatWallpaper ?? bg;
 }
 
@@ -2215,6 +2714,8 @@ class _SLineDebugLog {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Загружаем сохранённое оформление (тема/праздник/обои) до первого кадра.
+  await themeCtrl.load();
   SLineDeepLinks.init();
   // Оверфлоу/ошибки рендера пишем в файл с именем виджета — чтобы находить виновника
   FlutterError.onError = (details) {
@@ -2283,6 +2784,9 @@ class _SLineAppState extends State<SLineApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    themeCtrl.updateSystemBrightness(
+        WidgetsBinding.instance.platformDispatcher.platformBrightness ==
+            Brightness.light);
     final st = WidgetsBinding.instance.lifecycleState;
     SLineAppLifecycle.setForeground(
         st == null || st == AppLifecycleState.resumed);
@@ -2292,6 +2796,14 @@ class _SLineAppState extends State<SLineApp> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    // Режим «Системная»: мгновенно следуем за сменой темы ОС.
+    themeCtrl.updateSystemBrightness(
+        WidgetsBinding.instance.platformDispatcher.platformBrightness ==
+            Brightness.light);
   }
 
   @override
@@ -2409,7 +2921,7 @@ class _SLineAppState extends State<SLineApp> with WidgetsBindingObserver {
                   borderSide: BorderSide.none),
               focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
-                  borderSide: const BorderSide(
+                  borderSide: BorderSide(
                       color: SLineColors.accentA, width: 1.6)),
               errorBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(12),
@@ -2529,7 +3041,7 @@ class _SLineAppState extends State<SLineApp> with WidgetsBindingObserver {
               trackOutlineColor:
                   const WidgetStatePropertyAll(Colors.transparent),
             ),
-            progressIndicatorTheme: const ProgressIndicatorThemeData(
+            progressIndicatorTheme: ProgressIndicatorThemeData(
               color: SLineColors.accentA,
             ),
             tabBarTheme: TabBarThemeData(
@@ -2553,6 +3065,17 @@ class _SLineAppState extends State<SLineApp> with WidgetsBindingObserver {
             return Stack(
               children: [
                 child ?? const SizedBox.shrink(),
+                // Праздничное оформление всего приложения: лёгкие парящие
+                // символы выбранного праздника поверх любых экранов.
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: _HolidayAtmosphere(
+                      key: ValueKey('atmo_${themeCtrl.holidayId}_$light'),
+                      holiday: themeCtrl.holiday,
+                      light: light,
+                    ),
+                  ),
+                ),
                 Positioned(
                   top: 0,
                   left: 0,
@@ -7441,7 +7964,7 @@ class _LoginScreenState extends State<LoginScreen>
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(16),
-        borderSide: const BorderSide(color: SLineColors.accentA, width: 1.6),
+        borderSide: BorderSide(color: SLineColors.accentA, width: 1.6),
       ),
       labelStyle: TextStyle(
           color: Colors.black.withValues(alpha: 0.42), fontSize: 14),
@@ -7456,7 +7979,7 @@ class _LoginScreenState extends State<LoginScreen>
       resizeToAvoidBottomInset: true,
       body: Stack(
         children: [
-          const Positioned.fill(
+          Positioned.fill(
             child: DecoratedBox(
               decoration: BoxDecoration(
                 gradient: LinearGradient(
@@ -7464,9 +7987,9 @@ class _LoginScreenState extends State<LoginScreen>
                   end: Alignment.bottomRight,
                   colors: [
                     SLineColors.accentB,
-                    Color(0xFF1E88E5),
+                    const Color(0xFF1E88E5),
                     SLineColors.accentA,
-                    Color(0xFF1976D2),
+                    const Color(0xFF1976D2),
                   ],
                 ),
               ),
@@ -7974,7 +8497,7 @@ class _LoginScreenState extends State<LoginScreen>
                                                 GestureDetector(
                                                   onTap: () =>
                                                       _openLegal('terms'),
-                                                  child: const Text(
+                                                  child: Text(
                                                     'Пользовательское соглашение',
                                                     style: TextStyle(
                                                       fontSize: 12.5,
@@ -8000,7 +8523,7 @@ class _LoginScreenState extends State<LoginScreen>
                                                 GestureDetector(
                                                   onTap: () =>
                                                       _openLegal('privacy'),
-                                                  child: const Text(
+                                                  child: Text(
                                                     'Политику конфиденциальности',
                                                     style: TextStyle(
                                                       fontSize: 12.5,
@@ -8409,14 +8932,14 @@ class _SLineLogoMark extends StatelessWidget {
     return Container(
       width: size,
       height: size,
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         shape: BoxShape.circle,
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            Color(0xFF60A5FA),
-            Color(0xFF3B82F6),
+            const Color(0xFF60A5FA),
+            const Color(0xFF3B82F6),
             SLineColors.accentA,
           ],
         ),
@@ -11277,7 +11800,7 @@ class _ChatsPageState extends State<ChatsPage> {
           onTap: onTap,
           child: Container(
             padding: const EdgeInsets.all(2),
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               shape: BoxShape.circle,
               gradient: LinearGradient(
                   colors: [SLineColors.accentA, SLineColors.accentB]),
@@ -11902,7 +12425,7 @@ class _StoryRingLoader extends StatelessWidget {
           onTap: () => onTap(p),
           child: Container(
             padding: const EdgeInsets.all(2),
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               shape: BoxShape.circle,
               gradient: LinearGradient(
                   colors: [SLineColors.accentA, SLineColors.accentB]),
@@ -13815,7 +14338,7 @@ class _ProfileActionChip extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         Text(label,
-            style: const TextStyle(
+            style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: SLineColors.accentA)),
@@ -14139,7 +14662,7 @@ class _GiftPickerSheetState extends State<_GiftPickerSheet> {
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Text('$bal SCoin',
-                    style: const TextStyle(
+                    style: TextStyle(
                         fontWeight: FontWeight.w700,
                         color: SLineColors.accentA)),
               ),
@@ -16523,7 +17046,7 @@ class _ChatScreenState extends State<ChatScreen> {
           Positioned.fill(
             child: Container(
               color: Colors.black.withValues(
-                alpha: themeCtrl.isNewYearWallpaper ? 0.16 : 0.35,
+                alpha: themeCtrl.chatWallpaperScrim,
               ),
             ),
           ),
@@ -16783,7 +17306,7 @@ class _ChatScreenState extends State<ChatScreen> {
                                 senderName,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w700,
                                   color: SLineColors.accentA,
@@ -17210,7 +17733,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
             const SizedBox(width: 8),
-            const Icon(Icons.reply_rounded,
+            Icon(Icons.reply_rounded,
                 size: 16, color: SLineColors.accentA),
             const SizedBox(width: 6),
             Expanded(
@@ -17665,7 +18188,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _buildMicCircleButton() {
-    const activeColor = SLineColors.accentA;
+    final activeColor = SLineColors.accentA;
     final glassTint = themeCtrl.light
         ? Colors.white.withValues(alpha: 0.52)
         : const Color(0xFF2C2C2E).withValues(alpha: 0.56);
@@ -22497,7 +23020,7 @@ class _CallRow extends StatelessWidget {
         final dir = outgoing ? 'Исходящий' : (missed ? 'Пропущенный' : 'Входящий');
         final badgeColor = missed
             ? SLineColors.danger
-            : (outgoing ? const Color(0xFF34C759) : SLineColors.accentA);
+            : (outgoing ? SLineColors.mint : SLineColors.accentA);
         return Material(
           color: selected
               ? SLineColors.accentA.withValues(alpha: 0.12)
@@ -22685,7 +23208,7 @@ class _CallDetailPane extends StatelessWidget {
     final dir = outgoing ? 'Исходящий' : (missed ? 'Пропущенный' : 'Входящий');
     final dirColor = missed
         ? SLineColors.danger
-        : (outgoing ? const Color(0xFF34C759) : SLineColors.accentA);
+        : (outgoing ? SLineColors.mint : SLineColors.accentA);
 
     return AnimatedBuilder(
       animation: themeCtrl,
@@ -23241,7 +23764,7 @@ class _SettingsPageState extends State<SettingsPage> {
         id: 'appearance',
         icon: Icons.palette_rounded,
         title: 'Оформление',
-        subtitle: 'Цвет пузырьков и обои чата',
+        subtitle: 'Тема, праздник, пузырьки и обои',
         action: () {
           Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const AppearancePage()));
@@ -24662,6 +25185,181 @@ class AppearancePage extends StatelessWidget {
     (Color(0xFF9B59B6), Color(0xFF8E44AD), 'Фиолетовый'),
     (Color(0xFF1ABC9C), Color(0xFF16A085), 'Бирюзовый'),
   ];
+
+  Widget _title(String text) => Text(
+        text,
+        style: TextStyle(
+          fontWeight: FontWeight.w700,
+          fontSize: 15,
+          color: themeCtrl.text,
+        ),
+      );
+
+  Widget _modeCard(String m, String label, IconData icon) {
+    final selected = themeCtrl.mode == m;
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        themeCtrl.setMode(m);
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
+        decoration: BoxDecoration(
+          color: selected
+              ? SLineColors.accentA.withValues(alpha: 0.14)
+              : themeCtrl.panel,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected ? SLineColors.accentA : themeCtrl.line,
+            width: selected ? 2 : 1,
+          ),
+        ),
+        child: Column(
+          children: [
+            Icon(icon,
+                size: 22,
+                color: selected ? SLineColors.accentA : themeCtrl.muted),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: selected ? SLineColors.accentA : themeCtrl.text,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _holidayCard(SLineHolidayTheme h) {
+    final selected = themeCtrl.holidayId == h.id && themeCtrl.wallpaperIndex == 0;
+    final wp = h.wallpaper(themeCtrl.light);
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.selectionClick();
+        themeCtrl.setHoliday(h.id);
+      },
+      child: Container(
+        decoration: BoxDecoration(
+          color: themeCtrl.panel,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: selected ? SLineColors.accentA : themeCtrl.line,
+            width: selected ? 2.2 : 1,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black
+                  .withValues(alpha: themeCtrl.light ? 0.06 : 0.30),
+              blurRadius: 10,
+              offset: const Offset(0, 3),
+            ),
+          ],
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Image.asset(
+                    wp,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: h.preview,
+                        ),
+                      ),
+                    ),
+                  ),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.transparent,
+                          Colors.black.withValues(alpha: 0.42),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 8,
+                    top: 8,
+                    child: Text(h.emoji, style: const TextStyle(fontSize: 25)),
+                  ),
+                  if (selected)
+                    Positioned(
+                      right: 8,
+                      top: 8,
+                      child: Container(
+                        width: 24,
+                        height: 24,
+                        decoration: const BoxDecoration(
+                          color: Colors.white,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(Icons.check_rounded,
+                            size: 17, color: SLineColors.accentA),
+                      ),
+                    ),
+                  Positioned(
+                    left: 8,
+                    right: 8,
+                    bottom: 6,
+                    child: Row(
+                      children: [
+                        for (final c in h.preview.take(3))
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: Container(
+                              width: 12,
+                              height: 12,
+                              decoration: BoxDecoration(
+                                color: c,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                    color: Colors.white70, width: 1.2),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 8, 9),
+              child: Text(
+                h.name,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.15,
+                  fontWeight: FontWeight.w700,
+                  color: themeCtrl.text,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -24669,90 +25367,153 @@ class AppearancePage extends StatelessWidget {
       appBar: slineGlassAppBar(title: const Text('Оформление')),
       body: AnimatedBuilder(
         animation: themeCtrl,
-        builder: (_, __) => ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Text('Цвет пузырьков',
+        builder: (_, __) {
+          final holiday = themeCtrl.holiday;
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
+            children: [
+              _title('Тема приложения'),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: _modeCard('system', 'Системная',
+                        Icons.brightness_auto_rounded),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _modeCard(
+                        'light', 'Светлая', Icons.light_mode_rounded),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child:
+                        _modeCard('dark', 'Тёмная', Icons.dark_mode_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 9),
+              Text(
+                themeCtrl.isSystemMode
+                    ? 'Сейчас используется тема системы. Выбор сохраняется после перезапуска.'
+                    : 'Тема сохраняется после перезапуска приложения.',
                 style: TextStyle(
-                    fontWeight: FontWeight.w700, color: themeCtrl.text)),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                for (final (a, b, name) in bubblePresets)
-                  GestureDetector(
-                    onTap: () => themeCtrl.setBubbleColors(a, b),
-                    child: Container(
-                      width: 100,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(colors: [a, b]),
-                        borderRadius: BorderRadius.circular(12),
-                        border: themeCtrl.bubbleMeA == a
-                            ? Border.all(color: themeCtrl.text, width: 2)
+                    fontSize: 12.5, height: 1.3, color: themeCtrl.muted),
+              ),
+              const SizedBox(height: 26),
+              _title('Праздничное оформление'),
+              const SizedBox(height: 4),
+              Text(
+                'Меняет палитру всего SLine, обои чата и праздничные эффекты.',
+                style: TextStyle(
+                    fontSize: 12.5, height: 1.3, color: themeCtrl.muted),
+              ),
+              const SizedBox(height: 12),
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: slineHolidayThemes.length,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  crossAxisSpacing: 10,
+                  mainAxisSpacing: 10,
+                  childAspectRatio: 1.02,
+                ),
+                itemBuilder: (context, i) =>
+                    _holidayCard(slineHolidayThemes[i]),
+              ),
+              const SizedBox(height: 26),
+              _title('Цвет пузырьков'),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (final (a, b, name) in bubblePresets)
+                    GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        themeCtrl.setBubbleColors(a, b);
+                      },
+                      child: Container(
+                        width: 100,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(colors: [a, b]),
+                          borderRadius: BorderRadius.circular(12),
+                          border: themeCtrl.bubbleMeA == a
+                              ? Border.all(color: themeCtrl.text, width: 2)
+                              : null,
+                        ),
+                        child: Text(name,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600)),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 24),
+              _title('Обои чата'),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  for (var i = 0; i < ThemeController.wallpapers.length; i++)
+                    GestureDetector(
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        themeCtrl.setWallpaper(i);
+                      },
+                      child: Container(
+                        width: 64,
+                        height: 64,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: i == 0
+                              ? null
+                              : (ThemeController.wallpapers[i] ?? themeCtrl.bg),
+                          gradient: i == 0
+                              ? LinearGradient(
+                                  begin: Alignment.topLeft,
+                                  end: Alignment.bottomRight,
+                                  colors: holiday.preview,
+                                )
+                              : ThemeController.wallpaperGrads[i] == null
+                                  ? null
+                                  : LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: ThemeController.wallpaperGrads[i]!,
+                                    ),
+                          borderRadius: BorderRadius.circular(10),
+                          border: themeCtrl.wallpaperIndex == i
+                              ? Border.all(color: SLineColors.accentA, width: 3)
+                              : Border.all(color: themeCtrl.line),
+                        ),
+                        child: i == 0
+                            ? Text(holiday.emoji,
+                                style: const TextStyle(fontSize: 26))
                             : null,
                       ),
-                      child: Text(name,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600)),
                     ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 24),
-            Text('Обои чата',
-                style: TextStyle(
-                    fontWeight: FontWeight.w700, color: themeCtrl.text)),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              children: [
-                for (var i = 0; i < ThemeController.wallpapers.length; i++)
-                  GestureDetector(
-                    onTap: () => themeCtrl.setWallpaper(i),
-                    child: Container(
-                      width: 64,
-                      height: 64,
-                      decoration: BoxDecoration(
-                        color: i == 0
-                            ? null
-                            : (ThemeController.wallpapers[i] ?? themeCtrl.bg),
-                        gradient: i == 0
-                            ? const LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: [Color(0xFF2F5F9E), Color(0xFFB9D8FA)],
-                              )
-                            : ThemeController.wallpaperGrads[i] == null
-                                ? null
-                                : LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: ThemeController.wallpaperGrads[i]!,
-                                  ),
-                        borderRadius: BorderRadius.circular(10),
-                        border: themeCtrl.wallpaperIndex == i
-                            ? Border.all(color: SLineColors.accentA, width: 3)
-                            : Border.all(color: themeCtrl.line),
-                      ),
-                      child: i == 0
-                          ? const Icon(Icons.ac_unit_rounded,
-                              color: Colors.white, size: 28)
-                          : null,
-                    ),
-                  ),
-              ],
-            ),
-          ],
-        ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Первый вариант — обои выбранного праздника.',
+                style: TextStyle(fontSize: 12, color: themeCtrl.muted),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
 }
+
 
 // ── channel / group ──
 
@@ -24917,7 +25678,7 @@ class _CreateBotPageState extends State<CreateBotPage> {
                       backgroundImage:
                           avatarUrl != null ? NetworkImage(avatarUrl!) : null,
                       child: avatarUrl == null
-                          ? const Icon(Icons.android, size: 40,
+                          ? Icon(Icons.android, size: 40,
                               color: SLineColors.accentA)
                           : null,
                     ),
@@ -26201,7 +26962,7 @@ class _ChannelScreenState extends State<ChannelScreen> {
                 Positioned.fill(
                   child: Container(
                     color: Colors.black.withValues(
-                      alpha: themeCtrl.isNewYearWallpaper ? 0.16 : 0.35,
+                      alpha: themeCtrl.chatWallpaperScrim,
                     ),
                   ),
                 ),
@@ -26331,7 +27092,7 @@ class _ChannelScreenState extends State<ChannelScreen> {
             title: Row(children: [
               if (!widget.embedded)
                 IconButton(
-                  icon: const Icon(Icons.arrow_back_ios_new_rounded,
+                  icon: Icon(Icons.arrow_back_ios_new_rounded,
                       size: 22, color: SLineColors.accentA),
                   onPressed: () => Navigator.of(context).maybePop(),
                 )
@@ -28460,7 +29221,7 @@ class _InAppGalleryPickerState extends State<InAppGalleryPicker> {
                         color: SLineColors.danger, fontSize: 12.5)),
               ),
             if (_picking)
-              const LinearProgressIndicator(
+              LinearProgressIndicator(
                   minHeight: 2, color: SLineColors.accentA),
             Expanded(
               child: loading
@@ -28837,6 +29598,168 @@ class _SnowfallPainter extends CustomPainter {
 
 
 
+/// Одна частица праздничной атмосферы поверх интерфейса.
+class _AtmoParticle {
+  final int glyph;
+  final double x;
+  final double phase;
+  final double speed;
+  final double drift;
+  final double swayFreq;
+  final double swayPhase;
+  final double size;
+  final double rot;
+  final double rotSpeed;
+  const _AtmoParticle({
+    required this.glyph,
+    required this.x,
+    required this.phase,
+    required this.speed,
+    required this.drift,
+    required this.swayFreq,
+    required this.swayPhase,
+    required this.size,
+    required this.rot,
+    required this.rotSpeed,
+  });
+}
+
+/// Лёгкие парящие символы выбранного праздника поверх всего интерфейса
+/// SLine (не перехватывают нажатия). Для «Обычного дизайна» отключены.
+class _HolidayAtmosphere extends StatefulWidget {
+  final SLineHolidayTheme holiday;
+  final bool light;
+  const _HolidayAtmosphere({
+    super.key,
+    required this.holiday,
+    required this.light,
+  });
+
+  @override
+  State<_HolidayAtmosphere> createState() => _HolidayAtmosphereState();
+}
+
+class _HolidayAtmosphereState extends State<_HolidayAtmosphere>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  List<_AtmoParticle> _particles = const [];
+  List<TextPainter> _painters = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 46),
+    )..repeat();
+    _rebuild();
+  }
+
+  @override
+  void didUpdateWidget(covariant _HolidayAtmosphere oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.holiday.id != widget.holiday.id ||
+        oldWidget.light != widget.light) {
+      _rebuild();
+    }
+  }
+
+  void _rebuild() {
+    final h = widget.holiday;
+    if (h.id == 'classic' || h.overlayGlyphs.isEmpty) {
+      _particles = const [];
+      _painters = const [];
+      return;
+    }
+    final rnd = math.Random(h.id.hashCode ^ 20270102);
+    final color = widget.light ? h.overlayLight : h.overlayDark;
+    _particles = List<_AtmoParticle>.generate(12, (_) {
+      final glyph = rnd.nextInt(h.overlayGlyphs.length);
+      final size = 15.0 + rnd.nextDouble() * 14.0;
+      return _AtmoParticle(
+        glyph: glyph,
+        x: rnd.nextDouble(),
+        phase: rnd.nextDouble(),
+        speed: 0.35 + rnd.nextDouble() * 0.55,
+        drift: 14 + rnd.nextDouble() * 36,
+        swayFreq: 0.5 + rnd.nextDouble() * 1.1,
+        swayPhase: rnd.nextDouble() * math.pi * 2,
+        size: size,
+        rot: (rnd.nextDouble() - 0.5) * 0.9,
+        rotSpeed: (rnd.nextDouble() - 0.5) * 0.35,
+      );
+    });
+    _painters = [
+      for (final p in _particles)
+        TextPainter(
+          text: TextSpan(
+            text: h.overlayGlyphs[p.glyph],
+            style: TextStyle(
+              fontSize: p.size,
+              height: 1.0,
+              color: color,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout(),
+    ];
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_particles.isEmpty) return const SizedBox.shrink();
+    final h = widget.holiday;
+    return RepaintBoundary(
+      child: Opacity(
+        opacity: widget.light ? h.atmosphereLight : h.atmosphereDark,
+        child: CustomPaint(
+          painter: _HolidayAtmospherePainter(
+              _particles, _painters, _controller),
+          child: const SizedBox.expand(),
+        ),
+      ),
+    );
+  }
+}
+
+class _HolidayAtmospherePainter extends CustomPainter {
+  final List<_AtmoParticle> particles;
+  final List<TextPainter> painters;
+  final Animation<double> animation;
+
+  _HolidayAtmospherePainter(this.particles, this.painters, this.animation)
+      : super(repaint: animation);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final t = animation.value;
+    for (var i = 0; i < particles.length; i++) {
+      final p = particles[i];
+      final tp = painters[i];
+      final prog = (p.phase + t * p.speed) % 1.0;
+      final y = -56 + prog * (size.height + 112);
+      final x = p.x * size.width +
+          math.sin(t * math.pi * 2 * p.swayFreq + p.swayPhase) * p.drift;
+      canvas.save();
+      canvas.translate(x, y);
+      canvas.rotate(p.rot + t * math.pi * 2 * p.rotSpeed);
+      tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
+      canvas.restore();
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _HolidayAtmospherePainter oldDelegate) =>
+      oldDelegate.particles != particles || oldDelegate.painters != painters;
+}
+
 // ── «Начать общение» как в TG ────────────────────────────────
 class StartChatPage extends StatefulWidget {
   final User user;
@@ -28940,7 +29863,7 @@ class _StartChatPageState extends State<StartChatPage> {
     return ListTile(
       leading: Icon(icon, color: SLineColors.accentA),
       title: Text(title,
-          style: const TextStyle(
+          style: TextStyle(
               color: SLineColors.accentA, fontWeight: FontWeight.w600)),
       onTap: onTap,
     );
@@ -29425,7 +30348,7 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
                                   borderRadius: BorderRadius.circular(20),
                                 ),
                                 child: Text('$scoinBal SCoin',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                         fontWeight: FontWeight.w800,
                                         fontSize: 13,
                                         color: SLineColors.accentA)),
@@ -29435,7 +30358,7 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
                                 IconButton(
                                   tooltip: 'Кошелёк',
                                   onPressed: widget.onWallet,
-                                  icon: const Icon(
+                                  icon: Icon(
                                       Icons.account_balance_wallet_outlined,
                                       color: SLineColors.accentA),
                                 ),
@@ -29461,7 +30384,7 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
                       ? ListView(children: [
                           if (widget.onWallet != null)
                             ListTile(
-                              leading: const Icon(Icons.account_balance_wallet,
+                              leading: Icon(Icons.account_balance_wallet,
                                   color: SLineColors.accentA),
                               title: const Text('Кошелёк'),
                               subtitle: const Text('Баланс SCoin и переводы'),
@@ -29492,7 +30415,7 @@ class _TgAttachPanelState extends State<_TgAttachPanel> {
                           padding: const EdgeInsets.all(16),
                           children: [
                             ListTile(
-                              leading: const Icon(Icons.my_location,
+                              leading: Icon(Icons.my_location,
                                   color: SLineColors.accentA),
                               title: const Text('Отправить мою геопозицию'),
                               subtitle: const Text('Текущее местоположение'),

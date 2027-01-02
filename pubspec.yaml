@@ -53,6 +53,20 @@ flutter:
     - assets/wallpapers/chat_doodle_dark.jpg
     - assets/wallpapers/new_year_light.jpg
     - assets/wallpapers/new_year_dark.jpg
+    - assets/wallpapers/easter_light.jpg
+    - assets/wallpapers/easter_dark.jpg
+    - assets/wallpapers/halloween_light.jpg
+    - assets/wallpapers/halloween_dark.jpg
+    - assets/wallpapers/mayday_light.jpg
+    - assets/wallpapers/mayday_dark.jpg
+    - assets/wallpapers/victory_light.jpg
+    - assets/wallpapers/victory_dark.jpg
+    - assets/wallpapers/russia_light.jpg
+    - assets/wallpapers/russia_dark.jpg
+    - assets/wallpapers/cosmonautics_light.jpg
+    - assets/wallpapers/cosmonautics_dark.jpg
+    - assets/wallpapers/classic_stars.jpg
+    - assets/wallpapers/classic_stars_dark.jpg
 
 flutter_launcher_icons:
   android: true
